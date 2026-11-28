@@ -1,51 +1,31 @@
-name: Verificar regras de estoque publicadas
+name: Verificar previa Cyara na Hostinger
 on:
   push:
     branches: [production-smoke]
 permissions:
   contents: read
 jobs:
-  verify:
+  preview:
     runs-on: ubuntu-latest
-    env:
-      HSB_SMOKE_PASSWORD: ${{ secrets.HSB_SMOKE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 30daed5f2c51395072219bbeb4f812cad77edf35
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: npm test
-      - name: Verificar versões e sessão na produção
+          ref: dd55596846d8de12ab172a306fe5beeb84946d9e
+      - name: Conferir arquivos publicados
         run: |
           python - <<'PY'
-          import hashlib, json, os, time, urllib.request, http.cookiejar
+          import hashlib,time,urllib.request,re
           from pathlib import Path
-          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-          def request(path, data=None):
-              req=urllib.request.Request('https://api.cyara.com.br'+path, data=None if data is None else json.dumps(data).encode(), headers={'X-HSB-Request':'1','Origin':'https://cyara.com.br','Content-Type':'application/json'})
-              return client.open(req,timeout=15)
+          files=['design/index.html','design/assets/index-DlEebc7B.js','design/assets/index-TQZlGAxT.css']
           for attempt in range(18):
               try:
-                  with request('/health') as res:
-                      assert json.load(res)['rulesVersion']==2
-                  for name in ['app.js','bootstrap.js','receipt-rules.js']:
-                      with urllib.request.urlopen('https://cyara.com.br/assets/'+name+'?release=d017005',timeout=15) as res:
-                          assert hashlib.sha256(res.read()).digest()==hashlib.sha256(Path('public',name).read_bytes()).digest(),name
+                  for file in files:
+                      with urllib.request.urlopen('https://cyara.com.br/'+file+'?v=dd55596',timeout=15) as response:
+                          live=response.read()
+                          assert hashlib.sha256(live).digest()==hashlib.sha256(Path(file).read_bytes()).digest(),file
                   break
               except Exception:
                   if attempt==17: raise
                   time.sleep(10)
-          with request('/login',{'password':os.environ['HSB_SMOKE_PASSWORD']}) as res:
-              assert res.status==204
-          with request('/api/state') as res:
-              assert res.headers['Access-Control-Allow-Origin']=='https://cyara.com.br'
-              state=json.load(res)
-              assert len(state['items'])==4483 and len({i['code'] for i in state['items']})==4483
-          with request('/api/revision') as res:
-              assert isinstance(json.load(res)['rev'],int)
-          with request('/logout',{}) as res:
-              assert res.status==204
-          print('OK: versões completas de frontend/backend, regras de estoque, login, cadastro, revisão e logout em produção')
+          print('OK: previa React com azul mineral, safira e grafite publicada em https://cyara.com.br/design/')
           PY
