@@ -1,12 +1,19 @@
 import concurrent.futures,hashlib,json,os,time
 from pathlib import Path
+from io import BytesIO
+from PIL import Image
 import requests
 from playwright.sync_api import sync_playwright,expect
 front=Path('frontend')
 files=['index.html','app/index.html','operacao/index.html','assets/app.js','assets/mini-integration.css']+[str(p.relative_to(front)) for p in (front/'miniapp').rglob('*') if p.is_file()]
 def verify(file):
  r=requests.get('https://cyara.com.br/'+file+'?release=8a3c10b',timeout=20);r.raise_for_status()
- assert hashlib.sha256(r.content).digest()==hashlib.sha256((front/file).read_bytes()).digest(),file
+ expected=(front/file).read_bytes()
+ if file.endswith('.png'):
+  # Hostinger CDN recompresses PNG losslessly; compare decoded pixels.
+  live=Image.open(BytesIO(r.content)).convert('RGBA');original=Image.open(BytesIO(expected)).convert('RGBA')
+  assert live.size==original.size and live.tobytes()==original.tobytes(),file
+ else:assert hashlib.sha256(r.content).digest()==hashlib.sha256(expected).digest(),file
 for attempt in range(24):
  try:
   health=requests.get('https://api.cyara.com.br/health',timeout=15);health.raise_for_status();assert health.json().get('miniappVersion')==1
@@ -16,7 +23,7 @@ for attempt in range(24):
   print('Aguardando publicação',attempt+1,type(e).__name__,str(e)[:140],flush=True)
   if attempt==23:raise
   time.sleep(10)
-print('produção: OK - API Mini App e',len(files),'arquivos conferidos por SHA256',flush=True)
+print('produção: OK - API Mini App e',len(files),'arquivos conferidos por SHA256 e pixels dos ícones',flush=True)
 manifest=json.loads((front/'miniapp/app.webmanifest').read_text())
 assert manifest['display']=='standalone' and manifest['scope']=='/miniapp/'
 password=os.environ['HSB_SMOKE_PASSWORD']
