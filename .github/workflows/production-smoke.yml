@@ -1,0 +1,58 @@
+name: Verificar API em produção
+on:
+  push:
+    branches: [production-smoke]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      HSB_SMOKE_PASSWORD: ${{ secrets.HSB_SMOKE_PASSWORD }}
+    steps:
+      - name: Verificar login, gravação e timestamp
+        run: |
+          python - <<'PY'
+          import json, os, http.cookiejar, urllib.request, urllib.error
+          from datetime import datetime, timezone
+          api = 'https://api.cyara.com.br'
+          jar = http.cookiejar.CookieJar()
+          client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+          def call(path, payload=None, expected=200):
+              headers = {'Origin':'https://cyara.com.br','X-HSB-Request':'1','Content-Type':'application/json'}
+              req = urllib.request.Request(api+path, None if payload is None else json.dumps(payload).encode(), headers)
+              try:
+                  res = client.open(req, timeout=20)
+              except urllib.error.HTTPError as error:
+                  res = error
+              with res:
+                  assert res.code == expected, (path, res.code, expected)
+                  raw = res.read()
+                  return (json.loads(raw) if expected == 200 else None), res.headers
+          assert call('/health')[0]['status']=='ok'
+          print('Saúde da API: OK', flush=True)
+          call('/api/state', expected=401)
+          call('/login', {'password':os.environ['HSB_SMOKE_PASSWORD']}, 204)
+          state, headers = call('/api/state')
+          assert headers['Access-Control-Allow-Origin']=='https://cyara.com.br'
+          before = int(headers['X-HSB-Revision'])
+          print('Autenticação, sessão e leitura do estoque: OK', flush=True)
+          delta = {'items':[], 'audit':[], 'receipts':[], 'batches':[]}
+          saved, _ = call('/api/state', {'revision':before,'delta':delta})
+          assert saved['revision']==before+1
+          stamp = datetime.fromisoformat(saved['updatedAt'])
+          assert abs((datetime.now(timezone.utc)-stamp).total_seconds())<120
+          current, headers = call('/api/state')
+          assert headers['X-HSB-Updated-At']==saved['updatedAt'] and current==state
+          call('/api/state', {'revision':before,'delta':delta}, 409)
+          marker, _ = call('/api/revision')
+          assert marker=={'rev':before+1,'updatedAt':saved['updatedAt']}
+          call('/logout', {}, 204)
+          call('/api/state', expected=401)
+          print('Gravação, releitura, conflito, timestamp e logout: OK | '+saved['updatedAt'], flush=True)
+          with urllib.request.urlopen('https://cyara.com.br/', timeout=20) as response:
+              assert 'Acessar o estoque' in response.read().decode()
+          with urllib.request.urlopen('https://cyara.com.br/assets/app.js', timeout=20) as response:
+              assert 'showLastChange' in response.read().decode()
+          print('Frontend atualizado em produção: OK', flush=True)
+          PY
