@@ -1,5 +1,12 @@
 (async () => {
   try {
+    const me = await hsbFetch("/api/me", { cache: "no-store" });
+    if (me.status === 401) {
+      location.replace("/miniapp/");
+      return;
+    }
+    if (!me.ok) throw Error();
+    const account = await me.json();
     const response = await hsbFetch("/api/state", { cache: "no-store" });
     if (response.status === 401) {
       location.replace("/");
@@ -7,6 +14,7 @@
     }
     if (!response.ok) throw Error();
     window.hsbBoot = {
+      account,
       state: await response.json(),
       revision: Number(response.headers.get("X-HSB-Revision")),
       updatedAt: response.headers.get("X-HSB-Updated-At"),

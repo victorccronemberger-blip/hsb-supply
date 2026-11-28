@@ -535,6 +535,13 @@ function renderTable() {
     current === "receipts" ? receiptsTable() : stockTable(getRows());
 }
 function navigate(v) {
+  if (
+    (v === "import" && !hasAccess("receipts.import")) ||
+    (v === "batch" && !hasAccess("inventory.write"))
+  ) {
+    toast("Sua conta não tem permissão para este módulo.");
+    return;
+  }
   if (!document.querySelector(".nav[data-view=" + CSS.escape(v) + "]")) return;
   if (v !== "email") {
     emailSeq++;
@@ -582,6 +589,33 @@ function render() {
                   : settingsView();
   if (current === "import") bindDrop();
   if (current === "email") emailBind();
+  applyAccessControls();
+}
+function hasAccess(permission) {
+  const account = window.hsbBoot.account;
+  return !account || account.bootstrap || !!account.permissions?.[permission];
+}
+function applyAccessControls() {
+  const permission =
+    current === "import"
+      ? "receipts.import"
+      : current === "batch"
+        ? "inventory.write"
+        : current === "settings"
+          ? "settings.write"
+          : null;
+  if (permission && !hasAccess(permission)) {
+    document
+      .querySelectorAll(
+        "#content form input,#content form select,#content form button[type=submit]",
+      )
+      .forEach((el) => (el.disabled = true));
+  }
+  const restore = $("restore");
+  if (restore) restore.disabled = !hasAccess("backup.restore");
+  document
+    .querySelectorAll('button[onclick*="restore"]')
+    .forEach((el) => (el.disabled = !hasAccess("backup.restore")));
 }
 function printList() {
   printing = true;
@@ -599,6 +633,12 @@ function showModal(html) {
   $("modal").classList.add("open");
 }
 function edit(c) {
+  if (!hasAccess("inventory.write")) {
+    toast(
+      "Seu acesso permite consulta. Alterações de saldo não estão liberadas.",
+    );
+    return;
+  }
   let x = map.get(c);
   if (!x) return;
   let d = derive(x),
@@ -1087,6 +1127,10 @@ function settingsView() {
 }
 function applySettings(e) {
   e.preventDefault();
+  if (!hasAccess("settings.write")) {
+    toast("Sua conta não pode alterar os parâmetros.");
+    return;
+  }
   if (failed) {
     toast("Recarregue o estoque antes de salvar parâmetros.");
     return;
@@ -2417,9 +2461,11 @@ function save(restore = false) {
         throw Error(
           response.status === 409
             ? "Outro aparelho salvou uma alteração."
-            : response.status === 401
-              ? "Sua sessão expirou."
-              : "O servidor não confirmou a gravação.",
+            : response.status === 403
+              ? "Sua conta não tem permissão para esta alteração."
+              : response.status === 401
+                ? "Sua sessão expirou."
+                : "O servidor não confirmou a gravação.",
         );
       const committed = await response.json();
       revision = committed.revision;

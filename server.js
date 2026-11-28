@@ -3,12 +3,12 @@ import compression from "compression";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, mkdirSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
-import { randomBytes, timingSafeEqual, scrypt } from "node:crypto";
-import { promisify } from "node:util";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
 import { planReceipts } from "./public/receipt-rules.js";
 import { applyMovement } from "./movement-rules.js";
+import { installAuth, actorFor } from "./auth.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // On Hostinger, releases rotate under hbuilds. Keep the database outside all releases and public_html.
@@ -70,7 +70,7 @@ const fields = new Set([
   "fCountDay",
 ]);
 const appendKeys = ["receipts", "audit", "batches"];
-function applyChanges(state, delta) {
+function applyChanges(state, delta, actor) {
   if (!delta || !Array.isArray(delta.items) || !Array.isArray(delta.receipts))
     throw Error("Lançamento incompleto.");
   const at = new Date().toISOString();
@@ -150,8 +150,8 @@ function applyChanges(state, delta) {
                 event.action,
               ),
           )
-          .map((event) => ({ ...event, at })),
-        ...plan.audit,
+          .map((event) => ({ ...event, at, actor })),
+        ...plan.audit.map((event) => ({ ...event, actor })),
       );
     else
       state[key].push(...delta[key].map((batch) => ({ ...batch, loaded: at })));
@@ -195,6 +195,21 @@ app.use((req, res, next) => {
   });
   if (!["GET", "HEAD"].includes(req.method) && req.get("x-hsb-request") !== "1")
     return res.sendStatus(403);
+  const origin = req.get("origin");
+  if (
+    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+    origin &&
+    ![
+      "https://cyara.com.br",
+      "https://www.cyara.com.br",
+      "https://api.cyara.com.br",
+    ].includes(origin) &&
+    !(
+      process.env.HSB_LOCAL_HTTP === "1" &&
+      /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)
+    )
+  )
+    return res.sendStatus(403);
   next();
 });
 app.get("/health", (_, res) =>
@@ -203,6 +218,7 @@ app.get("/health", (_, res) =>
     status: "ok",
     rulesVersion: 2,
     miniappVersion: 1,
+    authVersion: 2,
   }),
 );
 app.use(
@@ -210,88 +226,74 @@ app.use(
   express.static(join(root, "public"), { index: false, maxAge: "1h" }),
 );
 app.get("/", (_, res) => res.sendFile(join(root, "login.html")));
-const hash =
-  process.env.HSB_PASSWORD_HASH ||
-  readFileSync(join(root, "private/access.hash"), "utf8").trim();
-const [salt, stored] = hash.split(".");
-if (!salt || !/^[0-9a-f]{128}$/.test(stored || ""))
-  throw Error("Verificador de acesso inválido.");
-const deriveKey = promisify(scrypt);
-const attempts = new Map();
-const sessionAge = 12 * 3600 * 1000;
-const clock = () => Date.now();
-const tokenFor = (req) =>
-  (req.headers.cookie || "").match(
-    /(?:^|;\s*)hsb=([0-9a-f]{64})(?:;|$)/,
-  )?.[1] || "";
-const digestSession = (token) =>
-  createHash("sha256").update(token).digest("hex");
-import { createHash } from "node:crypto";
-const local = process.env.HSB_LOCAL_HTTP === "1";
-const cookie = {
-  httpOnly: true,
-  secure: !local,
-  sameSite: "strict",
-  path: "/",
-};
-app.post("/login", express.json({ limit: "2kb" }), async (req, res) => {
-  const id = req.socket.remoteAddress || "";
-  const timestamp = clock();
-  for (const [key, bucket] of attempts)
-    if (bucket.until <= timestamp) attempts.delete(key);
-  const bucket = attempts.get(id) || { count: 0, until: timestamp + 600000 };
-  if (bucket.count >= 15) return res.sendStatus(429);
-  bucket.count++;
-  attempts.set(id, bucket);
-  const password = req.body?.password;
-  if (typeof password !== "string" || password.length > 256)
-    return res.sendStatus(400);
-  if (
-    !timingSafeEqual(
-      await deriveKey(password, salt, 64),
-      Buffer.from(stored, "hex"),
-    )
-  )
-    return res.sendStatus(401);
-  attempts.delete(id);
-  const token = randomBytes(32).toString("hex");
-  db.prepare("DELETE FROM sessions WHERE expires<=?").run(timestamp);
-  db.prepare("INSERT INTO sessions VALUES (?,?)").run(
-    digestSession(token),
-    timestamp + sessionAge,
-  );
-  res.cookie("hsb", token, { ...cookie, maxAge: sessionAge }).sendStatus(204);
-});
-app.use((req, res, next) => {
-  if (
-    db
-      .prepare("SELECT 1 FROM sessions WHERE token=? AND expires>?")
-      .get(digestSession(tokenFor(req)), clock())
-  )
-    return next();
-  if (req.path === "/app") return res.redirect("/");
-  res.sendStatus(401);
-});
-app.post("/logout", (req, res) => {
-  db.prepare("DELETE FROM sessions WHERE token=?").run(
-    digestSession(tokenFor(req)),
-  );
-  res.clearCookie("hsb", cookie).sendStatus(204);
+const auth = installAuth(app, db, {
+  bootstrapHash:
+    process.env.HSB_PASSWORD_HASH ||
+    readFileSync(join(root, "private/access.hash"), "utf8").trim(),
+  local: process.env.HSB_LOCAL_HTTP === "1",
 });
 app.get("/app", (_, res) => res.sendFile(join(root, "app.html")));
-app.get("/api/state", (_, res) => {
+app.get("/api/state", (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.read")) return;
   const { rev, body, updatedAt } = one.get();
   if (updatedAt !== null) res.set("X-HSB-Updated-At", updatedAt);
   res.set("X-HSB-Revision", String(rev)).type("json").send(body);
 });
-app.get("/api/revision", (_, res) => res.json(revisionInfo.get()));
+app.get("/api/revision", (req, res) => {
+  if (auth.requirePermission(req, res, "inventory.read"))
+    res.json(revisionInfo.get());
+});
 app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   const { revision, delta, restore } = req.body || {};
+  if (
+    !restore &&
+    (!delta ||
+      !Array.isArray(delta.items) ||
+      !Array.isArray(delta.receipts) ||
+      delta.items.some((x) => !x || typeof x.code !== "string"))
+  )
+    return res.status(422).json({ message: "Lançamento incompleto." });
+  if (restore) {
+    if (!auth.requirePermission(req, res, "backup.restore")) return;
+  } else {
+    if (delta?.settings && !auth.requirePermission(req, res, "settings.write"))
+      return;
+    if (
+      delta?.receipts?.length &&
+      !auth.requirePermission(req, res, "receipts.import")
+    )
+      return;
+    const receiptCodes = new Set((delta?.receipts || []).map((r) => r.code));
+    if (
+      delta?.items?.some((item) => !receiptCodes.has(item.code)) &&
+      !auth.requirePermission(req, res, "inventory.write")
+    )
+      return;
+    if (
+      delta?.items?.some(
+        (item) =>
+          receiptCodes.has(item.code) &&
+          Object.keys(item.values || {}).some((k) =>
+            ["manual", "monitor"].includes(k),
+          ),
+      ) &&
+      !auth.requirePermission(req, res, "inventory.write")
+    )
+      return;
+    if (
+      !delta?.items?.length &&
+      !delta?.receipts?.length &&
+      !delta?.settings &&
+      !auth.requirePermission(req, res, "inventory.write")
+    )
+      return;
+  }
   const current = one.get();
   if (revision !== current.rev) return res.sendStatus(409);
   let state;
   try {
-    state = restore || applyChanges(JSON.parse(current.body), delta);
+    state =
+      restore || applyChanges(JSON.parse(current.body), delta, actorFor(req));
     if (!validBackup(state)) return res.sendStatus(422);
   } catch {
     return res.sendStatus(422);
@@ -309,6 +311,12 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
       db.exec("ROLLBACK");
       return res.sendStatus(409);
     }
+    auth.recordAuthor(
+      req,
+      revision + 1,
+      updatedAt,
+      restore ? "restore" : "state",
+    );
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -317,6 +325,7 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   res.json({ revision: revision + 1, updatedAt });
 });
 app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.write")) return;
   const operation = req.body;
   if (
     !operation ||
@@ -330,26 +339,28 @@ app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
     .update(JSON.stringify(operation))
     .digest("hex");
   const previous = db
-    .prepare("SELECT fingerprint,result FROM movement_requests WHERE id=?")
+    .prepare(
+      "SELECT fingerprint,result,user_id FROM movement_requests WHERE id=?",
+    )
     .get(operation.id);
   if (previous)
-    return previous.fingerprint === fingerprint
+    return previous.fingerprint === fingerprint &&
+      previous.user_id === (req.user?.id ?? null)
       ? res.type("json").send(previous.result)
       : res
           .status(409)
           .json({ message: "Esse identificador pertence a outro lançamento." });
   const current = one.get();
   if (operation.revision !== current.rev)
-    return res
-      .status(409)
-      .json({
-        message:
-          "Outro aparelho atualizou o estoque. Confira os saldos e tente novamente.",
-      });
+    return res.status(409).json({
+      message:
+        "Outro aparelho atualizou o estoque. Confira os saldos e tente novamente.",
+    });
   const at = new Date().toISOString();
   let state;
   try {
     state = applyMovement(JSON.parse(current.body), operation, at);
+    state.audit.at(-1).actor = actorFor(req);
     if (!validBackup(state)) throw Error("Estado incompatível com o cadastro.");
   } catch (error) {
     return res.status(422).json({ message: error.message });
@@ -361,11 +372,10 @@ app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
       db.exec("ROLLBACK");
       return res.sendStatus(409);
     }
-    db.prepare("INSERT INTO movement_requests VALUES (?,?,?)").run(
-      operation.id,
-      fingerprint,
-      result,
-    );
+    db.prepare(
+      "INSERT INTO movement_requests(id,fingerprint,result,user_id) VALUES (?,?,?,?)",
+    ).run(operation.id, fingerprint, result, req.user?.id ?? null);
+    auth.recordAuthor(req, current.rev + 1, at, "movement");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -374,4 +384,7 @@ app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
   res.type("json").send(result);
 });
 app.use((err, req, res, next) => res.sendStatus(err.status || 500));
-app.listen(Number(process.env.PORT || 3000), local ? "127.0.0.1" : "0.0.0.0");
+app.listen(
+  Number(process.env.PORT || 3000),
+  process.env.HSB_LOCAL_HTTP === "1" ? "127.0.0.1" : "0.0.0.0",
+);

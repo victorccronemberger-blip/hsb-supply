@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node server.js",
     "build": "node --check server.js",
-    "test": "node --test receipt-rules.test.js movement-rules.test.js miniapp-api.test.js"
+    "test": "node --test receipt-rules.test.js movement-rules.test.js miniapp-api.test.js auth.test.js"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",
