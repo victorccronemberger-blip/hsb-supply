@@ -39,10 +39,10 @@ export async function api(path, options = {}) {
     clearTimeout(timer);
   }
   if (response.status === 401) {
-    if (path !== "/login")
+    if (!["/login", "/admin/login"].includes(path))
       window.dispatchEvent(new Event("cyara:session-expired"));
     const error = Error(
-      path === "/login"
+      ["/login", "/admin/login"].includes(path)
         ? "Confira a senha e tente novamente."
         : "Entre para acessar seu estoque.",
     );
@@ -62,7 +62,10 @@ export async function api(path, options = {}) {
 }
 export async function loadState() {
   const account = await (await api("/api/me")).json();
-  if (!account.bootstrap && !account.permissions?.["inventory.read"])
+  if (
+    account.user?.mustChangePassword ||
+    (!account.bootstrap && !account.permissions?.["inventory.read"])
+  )
     return {
       account,
       state: {

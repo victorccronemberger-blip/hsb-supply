@@ -2,7 +2,9 @@ import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
 const MiniApp = lazy(() => import("./MiniApp.jsx"));
+const AdminConsole = lazy(() => import("./AdminConsole.jsx"));
 const Workspace = lazy(() => import("./Workspace.jsx"));
+const admin = location.pathname.startsWith("/gestao-interna");
 const live = location.pathname.startsWith("/miniapp");
 if (live) {
   document.title = "Cyara · Almoxarifado";
@@ -33,7 +35,7 @@ createRoot(document.getElementById("root")).render(
         </p>
       }
     >
-      {live ? <MiniApp /> : <Workspace />}
+      {admin ? <AdminConsole /> : live ? <MiniApp /> : <Workspace />}
     </Suspense>
   </MotionConfig>,
 );

@@ -17,7 +17,7 @@ Publicação: primeiro atualizar `main` e verificar `/health` com `miniappVersio
 
 O login individual usa matrícula e senha. O auto cadastro coleta nome, sobrenome, cargo, matrícula e senha e permanece pendente até aprovação administrativa. Os cinco cargos solicitados têm identificadores estáveis. Escolher um cargo no formulário nunca concede administração.
 
-O primeiro administrador é criado pela tela de implantação, usando a chave anterior da empresa. Após esse primeiro cadastro, o acesso compartilhado anterior é desativado e suas sessões são encerradas. Nenhuma conta pessoal é criada automaticamente pelo deploy.
+O painel fica somente em `/gestao-interna/`, sem link no menu, no cadastro ou na conta do Mini App. Uma conta administrativa própria é provisionada por migração única autorizada; somente seu hash fica no arquivo privado do backend. A migração não sobrescreve senhas alteradas em novos deploys nem promove um usuário que já ocupe a mesma matrícula. O acesso compartilhado anterior é desativado quando há contas individuais.
 
 O painel administrativo aprova, rejeita ou suspende contas, configura regras por cargo e exceções individuais (herdar, permitir, negar). As regras iniciais dos cargos preservam os acessos anteriores; a administração define a política antes de aprovar funcionários. Administradores mantêm acesso integral. O próprio administrador não pode suspender ou remover seu acesso administrativo.
 
@@ -26,3 +26,11 @@ As permissões são aplicadas na API: consulta de estoque/histórico/relatórios
 Matrículas são texto, preservam zeros à esquerda e têm unicidade após normalização para maiúsculas. Senhas de 15 a 128 caracteres são armazenadas por scrypt com salt individual (N=32768, r=8, p=3), nunca como texto. Cookies são HttpOnly/Secure/SameSite. Limites de tentativas persistem no SQLite, e a troca de senha invalida as outras sessões. As consultas usam parâmetros, sem concatenação de entradas no SQL.
 
 Contas, regras, sessões e registros administrativos ficam em tabelas próprias no banco persistente. Backups de estoque não carregam hashes de senha nem alteram as contas. Cada gravação de estoque registra o usuário autenticado pelo servidor, com um registro de autoria independente do histórico restaurável.
+
+## Administração reservada e reset
+
+O console usa `/admin/login`, `/api/admin/me` e cookie HttpOnly próprio `cyara_admin`. A sessão do Mini App usa `hsb`; o servidor exige a finalidade correta do token para cada área. O console não aparece na navegação do Mini App, mesmo para administradores. A URL reservada contém `noindex`; a proteção efetiva é a autenticação e autorização na API.
+
+O reset exige administrador autenticado e a versão atual do cadastro. Gera uma senha temporária aleatória de 16 caracteres, válida por 30 minutos, exibida apenas na resposta do reset. O banco armazena somente o hash. Todas as sessões do funcionário são revogadas. A senha temporária permite apenas consultar a própria conta, trocar a senha e sair; estoque e administração permanecem bloqueados até a troca. Trocar a senha invalida o segredo temporário. Aprovação, cargo e permissões permanecem inalterados. O administrador usa Minha senha para sua própria conta.
+
+Os testes usam contas e seeds descartáveis independentes das credenciais administrativas de produção.

@@ -40,7 +40,6 @@ import "./workspace.css";
 import "./miniapp.css";
 import InstallUpdate from "./InstallUpdate.jsx";
 import AccountAccess, { MyAccount } from "./AccountAccess.jsx";
-import AdminPanel from "./AdminPanel.jsx";
 import "./accounts.css";
 
 const modules = {
@@ -363,6 +362,26 @@ export default function MiniApp() {
   const editing = editor ? rows.find((row) => row.id === editor.code) : null;
   const moduleName = route.startsWith("module/") ? route.slice(7) : null;
   if (authRequired) return <Login onLogin={() => refresh()} />;
+  if (snapshot?.account?.user?.mustChangePassword)
+    return (
+      <div className="workspace-root miniapp-root required-password">
+        <Logo />
+        <MyAccount account={snapshot.account} onUpdated={refresh} forced />
+        <button
+          className="subtle-button"
+          onClick={async () => {
+            await api("/logout", {
+              method: "POST",
+              headers: { "X-HSB-Request": "1" },
+            });
+            setSnapshot(null);
+            setAuthRequired(true);
+          }}
+        >
+          Sair da conta
+        </button>
+      </div>
+    );
   if (!snapshot)
     return (
       <div className="workspace-root startup">
@@ -520,28 +539,7 @@ export default function MiniApp() {
                 </button>
               </div>
             )}
-            {active === "admin" ? (
-              snapshot.account.user?.isAdmin ? (
-                <>
-                  <div className="workspace-heading">
-                    <div className="page-title">
-                      <h1>Administração</h1>
-                      <p className="mini-last-change">
-                        Cadastros, cargos e exceções individuais
-                      </p>
-                    </div>
-                  </div>
-                  <AdminPanel
-                    currentUser={snapshot.account.user}
-                    onUpdated={refresh}
-                  />
-                </>
-              ) : (
-                <div className="empty">
-                  <h1>Acesso administrativo necessário</h1>
-                </div>
-              )
-            ) : active === "account" ? (
+            {active === "account" ? (
               <>
                 <div className="workspace-heading">
                   <div className="page-title">
@@ -1130,15 +1128,6 @@ export default function MiniApp() {
               <b>Minha conta e senha</b>
               <ChevronRight size={16} />
             </button>
-            {snapshot.account.user?.isAdmin && (
-              <button onClick={() => navigate("admin")}>
-                <span>
-                  <ShieldCheck size={21} />
-                </span>
-                <b>Painel administrativo</b>
-                <ChevronRight size={16} />
-              </button>
-            )}
             {Object.entries(modules)
               .filter(([name]) => can(modulePermission(name)))
               .map(([name, [label, Icon]]) => (

@@ -506,3 +506,135 @@
 .account-fieldset:disabled {
   opacity: 0.8;
 }
+.private-console {
+  min-height: 100dvh;
+  background: #f7f9fb;
+}
+.private-header {
+  padding: 20px max(20px, env(safe-area-inset-right)) 20px
+    max(20px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: #fff;
+  border-bottom: 1px solid #e1e8f2;
+}
+.private-header > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.private-login {
+  margin: 48px auto;
+  padding: 24px;
+  max-width: 440px;
+}
+.private-login h1 {
+  font-size: 27px;
+  letter-spacing: -0.7px;
+  font-weight: 570;
+}
+.private-login form {
+  margin-top: 24px;
+}
+.private-main {
+  width: min(1200px, 100%);
+  padding: 32px 24px calc(40px + env(safe-area-inset-bottom));
+  margin: 0 auto;
+}
+.private-console .workspace-heading {
+  margin-bottom: 28px;
+}
+.private-main > .account-switch {
+  justify-content: flex-start;
+  margin: 0 0 24px;
+}
+.admin-password-reset {
+  border-top: 1px solid #dae4ef;
+  margin-top: 36px;
+  padding-top: 28px;
+}
+.admin-password-reset h3 {
+  font-size: 18px;
+  font-weight: 560;
+}
+.temporary-password,
+.reset-confirmation {
+  background: #edf3fa;
+  border: 1px solid #d3e0ef;
+  border-radius: 14px;
+  padding: 20px;
+  margin-top: 16px;
+}
+.temporary-password h4 {
+  font-size: 16px;
+  margin: 0 0 12px;
+}
+.temporary-password p,
+.reset-confirmation p {
+  font-size: 13px;
+  line-height: 1.8;
+  color: #48637e;
+  margin-bottom: 16px;
+}
+.temporary-password label {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.temporary-password input {
+  width: 100%;
+  border: 1px solid #c4d6eb;
+  border-radius: 9px;
+  padding: 14px;
+  color: #254e82;
+  background: white;
+  font-size: 20px;
+  letter-spacing: 1px;
+  margin-bottom: 16px;
+}
+.temporary-password > div,
+.reset-confirmation > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.required-password {
+  min-height: 100dvh;
+  padding: 32px 24px;
+}
+.required-password > .logo {
+  margin-bottom: 32px;
+}
+.required-password > .subtle-button {
+  margin-top: 24px;
+}
+@media (max-width: 640px) {
+  .private-main {
+    padding: 28px 16px 40px;
+  }
+  .private-login {
+    margin: 28px auto;
+    padding: 20px;
+  }
+  .private-header {
+    padding: 16px;
+  }
+  .private-header .subtle-button {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+  .temporary-password,
+  .reset-confirmation {
+    padding: 16px;
+  }
+  .temporary-password > div button,
+  .reset-confirmation > div button {
+    flex: 1;
+  }
+  .private-main .page-title h1 {
+    font-size: 25px;
+  }
+}

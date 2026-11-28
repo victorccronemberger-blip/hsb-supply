@@ -71,7 +71,7 @@ export default function AccountAccess({ onLogin, embedded = false }) {
     setFields((f) => ({ ...f, [key]: undefined }));
   };
   const register = mode === "register",
-    first = config && !config.hasUsers;
+    first = false;
   const switchMode = (next) => {
     setMode(next);
     setError("");
@@ -290,7 +290,12 @@ export default function AccountAccess({ onLogin, embedded = false }) {
     </section>
   );
 }
-export function MyAccount({ account, onUpdated }) {
+export function MyAccount({
+  account,
+  onUpdated,
+  forced = false,
+  endpoint = "/api/me/password",
+}) {
   const [current, setCurrent] = useState(""),
     [next, setNext] = useState(""),
     [confirm, setConfirm] = useState(""),
@@ -312,11 +317,10 @@ export function MyAccount({ account, onUpdated }) {
       <p>
         {user.cargoNome} · Matrícula {user.matricula}
       </p>
-      {user.isAdmin && (
-        <span className="admin-badge">
-          <ShieldCheck size={15} />
-          Administrador
-        </span>
+      {forced && (
+        <p className="admin-policy-note">
+          Sua senha foi redefinida. Defina uma nova senha para liberar o acesso.
+        </p>
       )}
       <form
         className="live-form"
@@ -332,7 +336,7 @@ export function MyAccount({ account, onUpdated }) {
           lock.current = true;
           setBusy(true);
           try {
-            await api("/api/me/password", {
+            await api(endpoint, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
@@ -358,7 +362,7 @@ export function MyAccount({ account, onUpdated }) {
           }
         }}
       >
-        <h3>Alterar sua senha</h3>
+        <h3>{forced ? "Defina sua nova senha" : "Alterar sua senha"}</h3>
         <PasswordField
           label="Senha atual"
           value={current}

@@ -36,6 +36,14 @@ export default function AdminPanel({ currentUser, onUpdated }) {
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(true);
+  const [resetConfirm, setResetConfirm] = useState(false),
+    [temporary, setTemporary] = useState(null),
+    [copied, setCopied] = useState(false);
+  useEffect(() => {
+    setResetConfirm(false);
+    setTemporary(null);
+    setCopied(false);
+  }, [selected?.user.id]);
   const lock = useRef(false),
     requestId = useRef(0);
   async function load() {
@@ -129,6 +137,40 @@ export default function AdminPanel({ currentUser, onUpdated }) {
       );
       setNotice("Permissões de " + role.label + " atualizadas.");
       await onUpdated();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  async function resetPassword() {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await (
+        await post("/api/admin/users/" + selected.user.id + "/reset-password", {
+          version: selected.user.version,
+        })
+      ).json();
+      setSelected({
+        user: result.user,
+        permissions: result.permissions,
+        overrides: result.overrides,
+      });
+      setDraft((d) => ({ ...d, version: result.user.version }));
+      setTemporary({
+        password: result.temporaryPassword,
+        expiresAt: result.expiresAt,
+      });
+      setResetConfirm(false);
+      setCopied(false);
+      setNotice(
+        "Senha redefinida. As sessões do funcionário foram encerradas.",
+      );
     } catch (e) {
       setError(e.message);
     } finally {
@@ -322,6 +364,95 @@ export default function AdminPanel({ currentUser, onUpdated }) {
                 </button>
               </fieldset>
             </form>
+            <section className="admin-password-reset">
+              <h3>Recuperação de acesso</h3>
+              <p className="mini-subcopy">
+                O reset gera uma senha temporária e encerra todas as sessões
+                deste funcionário. A aprovação e as permissões permanecem
+                iguais.
+              </p>
+              {selected.user.id === currentUser.id ? (
+                <p className="mini-subcopy">
+                  Para sua própria conta, use Minha senha no cabeçalho.
+                </p>
+              ) : temporary ? (
+                <div className="temporary-password">
+                  <h4>Senha temporária gerada</h4>
+                  <p>
+                    Copie agora. Esta senha é exibida somente neste momento.
+                  </p>
+                  <label>
+                    Senha temporária
+                    <input
+                      readOnly
+                      value={temporary.password}
+                      onFocus={(e) => e.target.select()}
+                    />
+                  </label>
+                  <p>
+                    Válida até {displayTime(temporary.expiresAt)}. A troca será
+                    obrigatória antes de acessar o estoque.
+                  </p>
+                  <div>
+                    <button
+                      className="primary"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            temporary.password,
+                          );
+                          setCopied(true);
+                        } catch {
+                          setError("Selecione a senha e copie manualmente.");
+                        }
+                      }}
+                    >
+                      {copied ? "Copiada" : "Copiar senha temporária"}
+                    </button>
+                    <button
+                      className="subtle-button"
+                      onClick={() => setTemporary(null)}
+                    >
+                      Fechar senha
+                    </button>
+                  </div>
+                </div>
+              ) : resetConfirm ? (
+                <div className="reset-confirmation">
+                  <p>
+                    Confirmar reset de senha de{" "}
+                    <strong>
+                      {selected.user.nome} {selected.user.sobrenome}
+                    </strong>
+                    ?
+                  </p>
+                  <div>
+                    <button
+                      className="primary"
+                      disabled={busy}
+                      onClick={resetPassword}
+                    >
+                      {busy ? "Redefinindo…" : "Gerar senha temporária"}
+                    </button>
+                    <button
+                      className="subtle-button"
+                      disabled={busy}
+                      onClick={() => setResetConfirm(false)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  className="subtle-button"
+                  disabled={busy}
+                  onClick={() => setResetConfirm(true)}
+                >
+                  Redefinir senha
+                </button>
+              )}
+            </section>
           </div>
         ) : (
           <>
