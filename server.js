@@ -1,7 +1,7 @@
 import express from "express";
 import compression from "compression";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync, mkdirSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -218,7 +218,7 @@ app.get("/health", (_, res) =>
     status: "ok",
     rulesVersion: 2,
     miniappVersion: 1,
-    authVersion: 3,
+    authVersion: 4,
   }),
 );
 app.use(
@@ -226,11 +226,22 @@ app.use(
   express.static(join(root, "public"), { index: false, maxAge: "1h" }),
 );
 app.get("/", (_, res) => res.sendFile(join(root, "login.html")));
+const adminSeedPath =
+  process.env.HSB_LOCAL_HTTP === "1" && process.env.CYARA_TEST_ADMIN_SEED
+    ? resolve(process.env.CYARA_TEST_ADMIN_SEED)
+    : join(root, "private/admin-bootstrap.json");
 const auth = installAuth(app, db, {
   bootstrapHash:
     process.env.HSB_PASSWORD_HASH ||
     readFileSync(join(root, "private/access.hash"), "utf8").trim(),
   local: process.env.HSB_LOCAL_HTTP === "1",
+  adminSeed:
+    !(
+      process.env.HSB_LOCAL_HTTP === "1" &&
+      process.env.CYARA_SKIP_ADMIN_SEED === "1"
+    ) && existsSync(adminSeedPath)
+      ? JSON.parse(readFileSync(adminSeedPath, "utf8"))
+      : undefined,
 });
 app.get("/app", (_, res) => res.sendFile(join(root, "app.html")));
 app.get("/api/state", (req, res) => {

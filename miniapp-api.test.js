@@ -15,6 +15,7 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
       env: {
         ...process.env,
         HSB_LOCAL_HTTP: "1",
+        CYARA_SKIP_ADMIN_SEED: "1",
         HSB_DATA_DIR: data,
         PORT: "31856",
       },

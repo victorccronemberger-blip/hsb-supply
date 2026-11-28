@@ -18,6 +18,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
       env: {
         ...process.env,
         HSB_LOCAL_HTTP: "1",
+        CYARA_SKIP_ADMIN_SEED: "1",
         HSB_DATA_DIR: dir,
         PORT: "31857",
       },
@@ -43,6 +44,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
   }
   function client() {
     let cookie = "";
+    const cookies = new Map();
     const action = async (path, body, extra = {}) => {
       const r = await fetch(base + path, {
         method: body === undefined ? "GET" : "POST",
@@ -54,8 +56,11 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      if (r.headers.has("set-cookie"))
-        cookie = r.headers.get("set-cookie").split(";")[0];
+      if (r.headers.has("set-cookie")) {
+        const entry = r.headers.get("set-cookie").split(";")[0];
+        cookies.set(entry.split("=")[0], entry);
+        cookie = [...cookies.values()].join("; ");
+      }
       return r;
     };
     action.cookie = () => cookie;
@@ -91,6 +96,10 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     });
     assert.equal(first.status, 201);
     const owner = (await first.json()).user;
+    assert.equal(
+      (await admin("/admin/login", { matricula: "0001", password })).status,
+      204,
+    );
     assert.equal(owner.isAdmin, true);
     assert.equal(owner.matricula, "0001");
     assert.equal((await legacy("/api/state")).status, 401);
@@ -167,7 +176,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
       (await staff("/login", { matricula: "a-002", password })).status,
       204,
     );
-    assert.equal((await staff("/api/admin/users")).status, 403);
+    assert.equal((await staff("/api/admin/users")).status, 401);
     const roleConfig = await (await admin("/api/admin/roles")).json();
     let role = roleConfig.roles.find((r) => r.id === "warehouse_clerk");
     const restricted = {

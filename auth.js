@@ -7,6 +7,7 @@ import {
 } from "node:crypto";
 import { promisify } from "node:util";
 import express from "express";
+import { provisionAdmin } from "./admin-seed.js";
 
 export const ROLES = Object.freeze([
   { id: "supply_assistant", label: "Aux. De Suprimentos" },
@@ -153,6 +154,7 @@ export function publicUser(row) {
         cargoNome: ROLES.find((role) => role.id === row.role_id)?.label,
         status: row.status,
         isAdmin: !!row.is_admin,
+        mustChangePassword: !!row.must_change_password,
         version: row.version,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -170,7 +172,7 @@ export const actorFor = (req) =>
       }
     : null;
 
-export function installAuth(app, db, { bootstrapHash, local }) {
+export function installAuth(app, db, { bootstrapHash, local, adminSeed }) {
   db.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY,label TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1);
  CREATE TABLE IF NOT EXISTS users (
@@ -185,6 +187,15 @@ export function installAuth(app, db, { bootstrapHash, local }) {
  CREATE TABLE IF NOT EXISTS user_permissions (user_id TEXT NOT NULL REFERENCES users(id),permission TEXT NOT NULL,allowed INTEGER NOT NULL CHECK(allowed IN (0,1)),PRIMARY KEY(user_id,permission));
  CREATE TABLE IF NOT EXISTS operation_authors (revision INTEGER PRIMARY KEY,user_id TEXT,actor_json TEXT,at TEXT NOT NULL,kind TEXT NOT NULL);`);
   const columns = db.prepare("PRAGMA table_info(sessions)").all();
+  if (!columns.some((x) => x.name === "kind"))
+    db.exec("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'app'");
+  const userColumns = db.prepare("PRAGMA table_info(users)").all();
+  if (!userColumns.some((x) => x.name === "must_change_password"))
+    db.exec(
+      "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0",
+    );
+  if (!userColumns.some((x) => x.name === "temporary_password_expires_at"))
+    db.exec("ALTER TABLE users ADD COLUMN temporary_password_expires_at TEXT");
   if (!columns.some((x) => x.name === "user_id"))
     db.exec(
       "ALTER TABLE sessions ADD COLUMN user_id TEXT REFERENCES users(id)",
@@ -208,6 +219,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
   }
   const countUsers = () =>
     db.prepare("SELECT COUNT(*) AS n FROM users").get().n;
+  provisionAdmin(db, adminSeed);
   const effective = (user) => {
     if (!user) return {};
     const defaults = Object.fromEntries(
@@ -234,7 +246,9 @@ export function installAuth(app, db, { bootstrapHash, local }) {
     if (!liveSession(req)) return false;
     const user = req.user
       ? db
-          .prepare("SELECT * FROM users WHERE id=? AND status='active'")
+          .prepare(
+            "SELECT * FROM users WHERE id=? AND status='active' AND must_change_password=0",
+          )
           .get(req.user.id)
       : null;
     return user
@@ -252,7 +266,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
       !req.user ||
       !db
         .prepare(
-          "SELECT 1 FROM users WHERE id=? AND status='active' AND is_admin=1",
+          "SELECT 1 FROM users WHERE id=? AND status='active' AND is_admin=1 AND must_change_password=0",
         )
         .get(req.user.id)
     )
@@ -275,14 +289,18 @@ export function installAuth(app, db, { bootstrapHash, local }) {
     sameSite: "strict",
     path: "/",
   };
+  const adminScope = (req) =>
+    req.path.startsWith("/api/admin/") || req.path === "/admin/login";
+  const sessionKind = (req) => (adminScope(req) ? "admin" : "app");
+  const cookieName = (req) => (adminScope(req) ? "cyara_admin" : "hsb");
   const tokenFor = (req) =>
     (req.headers.cookie || "").match(
-      /(?:^|;\s*)hsb=([a-f0-9]{64})(?:;|$)/,
+      new RegExp("(?:^|;\\s*)" + cookieName(req) + "=([a-f0-9]{64})(?:;|$)"),
     )?.[1] || "";
   const liveSession = (req) =>
     !!db
-      .prepare("SELECT 1 FROM sessions WHERE token=? AND expires>?")
-      .get(digest(tokenFor(req)), Date.now());
+      .prepare("SELECT 1 FROM sessions WHERE token=? AND expires>? AND kind=?")
+      .get(digest(tokenFor(req)), Date.now(), sessionKind(req));
   const event = (action, actor, subject) =>
     db
       .prepare(
@@ -310,15 +328,30 @@ export function installAuth(app, db, { bootstrapHash, local }) {
   }
   function openSession(req, res, userId) {
     const token = randomBytes(32).toString("hex"),
-      age = 12 * 60 * 60 * 1000;
+      user = userId
+        ? db
+            .prepare(
+              "SELECT must_change_password,temporary_password_expires_at FROM users WHERE id=?",
+            )
+            .get(userId)
+        : null,
+      age = user?.must_change_password
+        ? Math.max(
+            1,
+            Math.min(
+              12 * 60 * 60 * 1000,
+              Date.parse(user.temporary_password_expires_at) - Date.now(),
+            ),
+          )
+        : 12 * 60 * 60 * 1000;
     db.prepare("DELETE FROM sessions WHERE expires<=? OR token=?").run(
       Date.now(),
       digest(tokenFor(req)),
     );
     db.prepare(
-      "INSERT INTO sessions(token,expires,user_id) VALUES (?,?,?)",
-    ).run(digest(token), Date.now() + age, userId);
-    res.cookie("hsb", token, { ...cookie, maxAge: age });
+      "INSERT INTO sessions(token,expires,user_id,kind) VALUES (?,?,?,?)",
+    ).run(digest(token), Date.now() + age, userId, sessionKind(req));
+    res.cookie(cookieName(req), token, { ...cookie, maxAge: age });
   }
   const wrapper = (fn) => async (req, res, next) => {
     try {
@@ -335,8 +368,10 @@ export function installAuth(app, db, { bootstrapHash, local }) {
   const json = express.json({ limit: "8kb", strict: true });
   app.use((req, res, next) => {
     const session = db
-      .prepare("SELECT user_id FROM sessions WHERE token=? AND expires>?")
-      .get(digest(tokenFor(req)), Date.now());
+      .prepare(
+        "SELECT user_id FROM sessions WHERE token=? AND expires>? AND kind=?",
+      )
+      .get(digest(tokenFor(req)), Date.now(), sessionKind(req));
     req.user = session?.user_id
       ? db
           .prepare("SELECT * FROM users WHERE id=? AND status='active'")
@@ -356,7 +391,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
     }),
   );
   app.post(
-    "/login",
+    ["/login", "/admin/login"],
     json,
     wrapper(async (req, res) => {
       const password = req.body?.password;
@@ -368,7 +403,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
           : "";
       limit("login:network:" + req.socket.remoteAddress, 120, 15 * 60000);
       limit("login:account:" + matricula, 12, 15 * 60000);
-      if (!matricula && countUsers() === 0) {
+      if (!adminScope(req) && !matricula && countUsers() === 0) {
         const actual = await hashWork(password, bootstrapSalt, {
           N: 16384,
           r: 8,
@@ -407,6 +442,17 @@ export function installAuth(app, db, { bootstrapHash, local }) {
           currentUser.status === "pending"
             ? "Seu cadastro aguarda aprovação da administração."
             : "Seu acesso está indisponível. Procure a administração.",
+        );
+      if (adminScope(req) && !currentUser.is_admin)
+        throw problem(403, "Acesso administrativo não autorizado.");
+      if (
+        currentUser.must_change_password &&
+        (!currentUser.temporary_password_expires_at ||
+          Date.parse(currentUser.temporary_password_expires_at) <= Date.now())
+      )
+        throw problem(
+          403,
+          "A senha temporária expirou. Solicite um novo reset à administração.",
         );
       db.prepare("DELETE FROM auth_limits WHERE key=?").run(
         digest("login:account:" + matricula),
@@ -513,6 +559,31 @@ export function installAuth(app, db, { bootstrapHash, local }) {
       permissions: req.permissions,
     }),
   );
+  app.get("/api/admin/me", (req, res) => {
+    if (!req.user?.is_admin)
+      return res
+        .status(403)
+        .json({ message: "Acesso administrativo não autorizado." });
+    res.json({ user: publicUser(req.user), permissions: req.permissions });
+  });
+  app.use((req, res, next) => {
+    if (
+      req.user?.must_change_password &&
+      ![
+        "/api/me/password",
+        "/api/admin/password",
+        "/logout",
+        "/api/admin/logout",
+      ].includes(req.path)
+    )
+      return res
+        .status(403)
+        .json({
+          code: "PASSWORD_CHANGE_REQUIRED",
+          message: "Defina uma nova senha antes de continuar.",
+        });
+    next();
+  });
   app.get(
     "/api/admin/users",
     wrapper((req, res) => {
@@ -539,7 +610,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
         .get(...params).n;
       const users = db
         .prepare(
-          "SELECT id,given_name,family_name,matricula,role_id,status,is_admin,version,created_at,updated_at,last_login_at FROM users " +
+          "SELECT id,given_name,family_name,matricula,role_id,status,is_admin,must_change_password,version,created_at,updated_at,last_login_at FROM users " +
             where +
             " ORDER BY created_at DESC,id LIMIT 50 OFFSET ?",
         )
@@ -726,10 +797,69 @@ export function installAuth(app, db, { bootstrapHash, local }) {
     }),
   );
   app.post(
-    "/api/me/password",
+    "/api/admin/users/:id/reset-password",
+    json,
+    wrapper(async (req, res) => {
+      admin(req);
+      if (req.params.id === req.user.id)
+        throw problem(422, "Para sua própria conta, use Alterar senha.");
+      if (
+        !req.body ||
+        Object.keys(req.body).some((k) => k !== "version") ||
+        !Number.isInteger(req.body.version)
+      )
+        throw problem(422, "Versão do cadastro inválida.");
+      const target = db
+        .prepare("SELECT * FROM users WHERE id=?")
+        .get(req.params.id);
+      if (!target) throw problem(404, "Cadastro não encontrado.");
+      limit("reset:admin:" + req.user.id, 20, 15 * 60000);
+      limit("reset:target:" + target.id, 5, 15 * 60000);
+      const temporaryPassword = randomBytes(12).toString("base64url"),
+        hashed = await hashPassword(temporaryPassword),
+        now = new Date().toISOString(),
+        expiresAt = new Date(Date.now() + 30 * 60000).toISOString();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        admin(req);
+        if (
+          !db
+            .prepare(
+              "UPDATE users SET password_hash=?,password_changed_at=?,updated_at=?,version=version+1,must_change_password=1,temporary_password_expires_at=? WHERE id=? AND version=?",
+            )
+            .run(hashed, now, now, expiresAt, target.id, req.body.version)
+            .changes
+        )
+          throw problem(
+            409,
+            "Este cadastro mudou. Atualize os dados antes de redefinir a senha.",
+          );
+        db.prepare("DELETE FROM sessions WHERE user_id=?").run(target.id);
+        db.prepare("DELETE FROM auth_limits WHERE key=?").run(
+          digest("login:account:" + target.matricula),
+        );
+        event("password_reset", req.user.id, target.id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      res.json({ ...userDetails(target.id), temporaryPassword, expiresAt });
+    }),
+  );
+  app.post(
+    ["/api/me/password", "/api/admin/password"],
     json,
     wrapper(async (req, res) => {
       if (!req.user) throw problem(403, "Conclua seu cadastro individual.");
+      if (
+        req.user.must_change_password &&
+        Date.parse(req.user.temporary_password_expires_at) <= Date.now()
+      )
+        throw problem(
+          403,
+          "A senha temporária expirou. Solicite um novo reset.",
+        );
       limit("password:" + req.user.id, 8, 15 * 60000);
       const current = req.body?.currentPassword,
         newPassword = req.body?.newPassword;
@@ -757,7 +887,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
           throw problem(401, "Sua sessão foi encerrada. Entre novamente.");
         const result = db
           .prepare(
-            "UPDATE users SET password_hash=?,password_changed_at=?,updated_at=?,version=version+1 WHERE id=? AND password_hash=? AND status='active'",
+            "UPDATE users SET password_hash=?,password_changed_at=?,updated_at=?,version=version+1,must_change_password=0,temporary_password_expires_at=NULL WHERE id=? AND password_hash=? AND status='active'",
           )
           .run(hashed, now, now, req.user.id, req.user.password_hash);
         if (!result.changes)
@@ -776,10 +906,10 @@ export function installAuth(app, db, { bootstrapHash, local }) {
       res.sendStatus(204);
     }),
   );
-  app.post("/logout", (req, res) => {
+  app.post(["/logout", "/api/admin/logout"], (req, res) => {
     db.prepare("DELETE FROM sessions WHERE token=?").run(digest(tokenFor(req)));
     event("logout", req.user?.id, req.user?.id);
-    res.clearCookie("hsb", cookie).sendStatus(204);
+    res.clearCookie(cookieName(req), cookie).sendStatus(204);
   });
   return {
     allowed,
