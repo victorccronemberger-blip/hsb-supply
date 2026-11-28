@@ -9,6 +9,7 @@ import {
   ArrowRight,
 } from "lucide-react";
 import "./dashboard.css";
+import { chartData, currentReceipts } from "./live-api.js";
 
 export function SupplyGlyph({ kind = "delivery", className = "" }) {
   const id = useId().replaceAll(":", "");
@@ -133,12 +134,14 @@ export function SupplyGlyph({ kind = "delivery", className = "" }) {
   );
 }
 
-function TrendChart() {
+function TrendChart({ liveState }) {
   const [period, setPeriod] = useState("Semana"),
     [focus, setFocus] = useState(5);
   const reduced = useReducedMotion();
+  const liveChart = liveState ? chartData(liveState, period) : null;
   const series =
-    period === "Semana"
+    liveChart?.series ||
+    (period === "Semana"
       ? [
           [18, 32, 23, 41, 28, 46, 34],
           [11, 20, 18, 27, 24, 31, 28],
@@ -146,12 +149,17 @@ function TrendChart() {
       : [
           [42, 59, 51, 78, 65, 92, 81],
           [30, 39, 44, 53, 49, 70, 64],
-        ];
+        ]);
   const labels =
-    period === "Semana"
+    liveChart?.labels ||
+    (period === "Semana"
       ? ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
-      : ["1–4", "5–8", "9–12", "13–16", "17–20", "21–24", "25–28"];
-  const max = period === "Semana" ? 60 : 120;
+      : ["1–4", "5–8", "9–12", "13–16", "17–20", "21–24", "25–28"]);
+  const max = liveChart
+    ? Math.max(3, Math.ceil(Math.max(...series.flat()) / 3) * 3)
+    : period === "Semana"
+      ? 60
+      : 120;
   const point = (v, i) => [40 + i * 76, 166 - (v / max) * 138];
   const path = (values) =>
     values.map((v, i) => point(v, i).join(",")).join(" ");
@@ -294,7 +302,11 @@ function TrendChart() {
           ))}
         </div>
       </div>
-      <footer>Valores ilustrativos da prévia</footer>
+      <footer>
+        {liveState
+          ? "Registros conhecidos no período"
+          : "Valores ilustrativos da prévia"}
+      </footer>
     </section>
   );
 }
@@ -305,12 +317,31 @@ export default function VisualDashboard({
   onEntry,
   onCount,
   onSearch,
+  liveState,
 }) {
-  const total = items.length,
-    checked = items.filter((i) => i.status === "Conferido").length,
+  const total = liveState
+      ? items.filter((i) => i.monitored).length
+      : items.length,
+    checked = liveState
+      ? items.filter((i) => i.monitored && !i.validation).length
+      : items.filter((i) => i.status === "Conferido").length,
     critical = items.filter((i) => i.status === "Crítico").length;
-  const pending = items.filter((i) => i.status === "A conferir");
-  const angle = (checked / total) * 360;
+  const pending = items.filter((i) =>
+    liveState ? i.validation : i.status === "A conferir",
+  );
+  const receipts = liveState ? currentReceipts(liveState) : [];
+  const lastDay = receipts
+    .map((r) => r.day)
+    .sort()
+    .at(-1);
+  const lastCount = receipts.filter((r) => r.day === lastDay).length;
+  const angle = total ? (checked / total) * 360 : 0;
+  const available = liveState
+    ? items.filter((i) => i.monitored && !i.critical && !i.validation).length
+    : checked;
+  const review = liveState
+    ? items.filter((i) => i.monitored && !i.critical && i.validation).length
+    : pending.length;
   return (
     <div className="visual-dashboard">
       <div className="visual-overview">
@@ -326,9 +357,16 @@ export default function VisualDashboard({
               Recebimentos da manobra
             </span>
             <strong>
-              155<span>registros</span>
+              {liveState ? lastCount : 155}
+              <span>registros</span>
             </strong>
-            <p>Manobra de 25 de novembro</p>
+            <p>
+              {liveState
+                ? lastDay
+                  ? "Manobras de " + lastDay.split("-").reverse().join("/")
+                  : "Nenhuma manobra importada"
+                : "Manobra de 25 de novembro"}
+            </p>
             <span className="feature-link">
               Ver recebimentos
               <ArrowUpRight size={14} />
@@ -341,7 +379,7 @@ export default function VisualDashboard({
           onClick={() => onNavigate("Materiais", "A conferir")}
         >
           <div className="overview-small-head">
-            <span>Conferência</span>
+            <span>{liveState ? "Validação preventiva" : "Conferência"}</span>
             <ArrowUpRight size={15} />
           </div>
           <div className="progress-center">
@@ -349,7 +387,12 @@ export default function VisualDashboard({
               className="status-ring"
               role="img"
               aria-label={
-                checked + " de " + total + " materiais conferidos na prévia"
+                checked +
+                " de " +
+                total +
+                (liveState
+                  ? " referências recentes"
+                  : " materiais conferidos na prévia")
               }
               style={{
                 background:
@@ -373,7 +416,11 @@ export default function VisualDashboard({
               <span>para conferir</span>
             </div>
           </div>
-          <span className="overview-caption">Materiais da demonstração</span>
+          <span className="overview-caption">
+            {liveState
+              ? "Monitorados com referência recente"
+              : "Materiais da demonstração"}
+          </span>
         </button>
         <button
           className="overview-alert"
@@ -438,11 +485,13 @@ export default function VisualDashboard({
         </motion.button>
       </section>
       <div className="dashboard-analysis">
-        <TrendChart />
+        <TrendChart liveState={liveState} />
         <section className="ds-availability">
           <header>
             <h2>Situação do estoque</h2>
-            <span>Materiais da prévia</span>
+            <span>
+              {liveState ? "Materiais monitorados" : "Materiais da prévia"}
+            </span>
           </header>
           <div className="stack-illustration" aria-hidden="true">
             <div />
@@ -455,11 +504,12 @@ export default function VisualDashboard({
           <div className="availability-values">
             <span>
               <i />
-              <b>{checked}</b>Conferidos
+              <b>{available}</b>
+              {liveState ? "Referência recente" : "Conferidos"}
             </span>
             <span>
               <i />
-              <b>{pending.length}</b>A conferir
+              <b>{review}</b>A conferir
             </span>
             <span>
               <i />
@@ -470,16 +520,16 @@ export default function VisualDashboard({
             className="segmented-stock"
             role="img"
             aria-label={
-              checked +
-              " conferidos, " +
-              pending.length +
+              available +
+              (liveState ? " com referência recente, " : " conferidos, ") +
+              review +
               " a conferir, " +
               critical +
               " críticos"
             }
           >
-            <i style={{ flex: checked }} />
-            <i style={{ flex: pending.length }} />
+            <i style={{ flex: available }} />
+            <i style={{ flex: review }} />
             <i style={{ flex: critical }} />
           </div>
         </section>
@@ -493,7 +543,7 @@ export default function VisualDashboard({
               <ArrowUpRight size={13} />
             </button>
           </header>
-          {pending.map((item) => (
+          {pending.slice(0, 3).map((item) => (
             <button
               key={item.id}
               onClick={() => onNavigate("Materiais", "A conferir", item.id)}
@@ -506,12 +556,22 @@ export default function VisualDashboard({
                 <small>{item.id}</small>
               </span>
               <div className="small-diff">
-                <strong>{item.physical - item.system}</strong>
+                <strong>
+                  {Number.isFinite(item.physical) &&
+                  Number.isFinite(item.system)
+                    ? item.physical - item.system
+                    : "—"}
+                </strong>
                 <small>diferença</small>
               </div>
               <ChevronRight size={14} />
             </button>
           ))}
+          {!pending.length && (
+            <p className="mini-subcopy">
+              Nenhuma conferência preventiva pendente.
+            </p>
+          )}
         </div>
         <div className="visual-feed">
           <header>
@@ -540,6 +600,11 @@ export default function VisualDashboard({
               </span>
             </div>
           ))}
+          {!activity.length && (
+            <p className="mini-subcopy">
+              As próximas movimentações aparecerão aqui.
+            </p>
+          )}
         </div>
       </section>
     </div>

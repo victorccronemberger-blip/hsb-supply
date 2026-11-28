@@ -870,8 +870,4 @@ function Activity({ rows }) {
     </div>
   );
 }
-createRoot(document.getElementById("root")).render(
-  <MotionConfig reducedMotion="user">
-    <App />
-  </MotionConfig>,
-);
+export default App;

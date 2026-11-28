@@ -1,2 +1,4 @@
 node_modules/
 dist/
+dist-miniapp/
+public/materials.png

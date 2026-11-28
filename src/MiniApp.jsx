@@ -1,0 +1,1231 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import {
+  LayoutGrid,
+  Package,
+  ScanLine,
+  Plus,
+  MoreHorizontal,
+  Search,
+  X,
+  Check,
+  ArrowLeft,
+  ArrowUpRight,
+  ChevronRight,
+  ArrowDownToLine,
+  ClipboardCheck,
+  History,
+  FileSpreadsheet,
+  Mail,
+  SlidersHorizontal,
+  Download,
+  LogOut,
+  WifiOff,
+  RefreshCw,
+  ShieldCheck,
+  NotebookPen,
+} from "lucide-react";
+import { MotionConfig } from "motion/react";
+import VisualDashboard, { SupplyGlyph } from "./VisualDashboard.jsx";
+import {
+  api,
+  loadState,
+  materialRows,
+  currentReceipts,
+  activityRows,
+  displayTime,
+  today,
+} from "./live-api.js";
+import "./workspace.css";
+import "./miniapp.css";
+import InstallUpdate from "./InstallUpdate.jsx";
+
+const modules = {
+  critical: ["Lista crítica", Package],
+  validation: ["Validação preventiva", ClipboardCheck],
+  inventory: ["Cadastro e parâmetros dos materiais", NotebookPen],
+  import: ["Importar espelho", FileSpreadsheet],
+  email: ["E-mail NS", Mail],
+  batch: ["Lançamento em lote", SlidersHorizontal],
+  receipts: ["Recebimentos", ArrowDownToLine],
+  reports: ["Relatórios Excel", Download],
+  audit: ["Auditoria", History],
+  settings: ["Configurações e backup", ShieldCheck],
+};
+const modes = {
+  entry: "Entrada",
+  "physical-count": "Contagem física",
+  withdrawal: "Retirada física",
+  "system-count": "Saldo sistêmico",
+  "system-debit": "Baixa sistêmica",
+};
+const fmt = (n) =>
+  Number.isFinite(n)
+    ? n.toLocaleString("pt-BR", { maximumFractionDigits: 2 })
+    : "—";
+const normalize = (value) =>
+  String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+const routeNow = () => location.hash.slice(1) || "home";
+function Logo() {
+  return (
+    <span className="logo">
+      <span className="logo-symbol" aria-hidden="true">
+        <i />
+        <i />
+      </span>
+      cyara<span className="logo-period">.</span>
+    </span>
+  );
+}
+export default function MiniApp() {
+  const [snapshot, setSnapshot] = useState(null),
+    [error, setError] = useState(""),
+    [loading, setLoading] = useState(true),
+    [route, setRoute] = useState(routeNow),
+    [menu, setMenu] = useState(false),
+    [online, setOnline] = useState(navigator.onLine),
+    [search, setSearch] = useState(""),
+    [limit, setLimit] = useState(30),
+    [filter, setFilter] = useState("Todos"),
+    [pick, setPick] = useState(null),
+    [camera, setCamera] = useState(false),
+    [cameraStatus, setCameraStatus] = useState(""),
+    [cameraCandidates, setCameraCandidates] = useState([]),
+    [editor, setEditor] = useState(null),
+    [amount, setAmount] = useState(""),
+    [day, setDay] = useState(today),
+    [saving, setSaving] = useState(false),
+    [notice, setNotice] = useState(""),
+    [install, setInstall] = useState(null),
+    [installHelp, setInstallHelp] = useState(false),
+    [pending, setPending] = useState(() => {
+      try {
+        return JSON.parse(sessionStorage.getItem("cyara:pending-movement"));
+      } catch {
+        return null;
+      }
+    });
+  const savingRef = useRef(false),
+    requestVersion = useRef(0);
+  const [authRequired, setAuthRequired] = useState(false);
+  async function refresh() {
+    const version = ++requestVersion.current;
+    try {
+      const fresh = await loadState();
+      if (version === requestVersion.current) {
+        setSnapshot(fresh);
+        setError("");
+        setAuthRequired(false);
+      }
+      return fresh;
+    } catch (e) {
+      setError(e.message);
+      throw e;
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    refresh().catch(() => {});
+    const interval = setInterval(() => {
+      if (!document.hidden && !savingRef.current) refresh().catch(() => {});
+    }, 45000);
+    const visible = () => {
+      if (!document.hidden && !savingRef.current) refresh().catch(() => {});
+    };
+    const net = () => {
+      setOnline(navigator.onLine);
+      if (navigator.onLine) visible();
+    };
+    const hash = () => {
+      setRoute(routeNow());
+      setSearch("");
+      setLimit(30);
+    };
+    const installed = () => setInstall(null),
+      beforeInstall = (e) => {
+        e.preventDefault();
+        setInstall(e);
+      };
+    const message = (e) => {
+      if (e.origin === location.origin && e.data?.type === "cyara:state-saved")
+        refresh().catch(() => {});
+    };
+    window.addEventListener("hashchange", hash);
+    window.addEventListener("online", net);
+    window.addEventListener("offline", net);
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("beforeinstallprompt", beforeInstall);
+    window.addEventListener("appinstalled", installed);
+    window.addEventListener("message", message);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("hashchange", hash);
+      window.removeEventListener("online", net);
+      window.removeEventListener("offline", net);
+      document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("beforeinstallprompt", beforeInstall);
+      window.removeEventListener("appinstalled", installed);
+      window.removeEventListener("message", message);
+    };
+  }, []);
+  useEffect(() => {
+    setLimit(30);
+  }, [search, filter]);
+  useEffect(() => {
+    const expired = () => {
+      requestVersion.current++;
+      setSnapshot(null);
+      setAuthRequired(true);
+    };
+    window.addEventListener("cyara:session-expired", expired);
+    return () => window.removeEventListener("cyara:session-expired", expired);
+  }, []);
+  const rows = useMemo(
+    () => (snapshot ? materialRows(snapshot.state) : []),
+    [snapshot],
+  );
+  const activities = useMemo(
+    () => (snapshot ? activityRows(snapshot.state) : []),
+    [snapshot],
+  );
+  const receipts = useMemo(
+    () =>
+      snapshot
+        ? currentReceipts(snapshot.state).sort((a, b) =>
+            b.day.localeCompare(a.day),
+          )
+        : [],
+    [snapshot],
+  );
+  const selected = route.startsWith("item/")
+    ? rows.find((x) => x.id === route.split("/")[1])
+    : null;
+  const active = selected ? "materials" : route;
+  const matches = useMemo(() => {
+    const q = normalize(search.trim());
+    return rows.filter((row) => {
+      const match = q.startsWith("cod:")
+        ? row.id === q.slice(4).trim()
+        : q.startsWith("p12:")
+          ? row.p12 === q.slice(4).trim()
+          : !q ||
+            normalize(row.name + " " + row.id + " " + row.p12).includes(q);
+      return (
+        match &&
+        (filter === "Todos" ||
+          (filter === "Crítico" && row.critical) ||
+          (filter === "A conferir" && row.validation) ||
+          (filter === "Divergência" &&
+            Number.isFinite(row.system) &&
+            Number.isFinite(row.physical) &&
+            row.system !== row.physical))
+      );
+    });
+  }, [rows, search, filter]);
+  function navigate(next) {
+    setMenu(false);
+    location.hash = next;
+  }
+  function select(row) {
+    setPick(null);
+    setCamera(false);
+    navigate("item/" + row.id);
+  }
+  function openMovement(row, mode = "entry") {
+    setEditor({ code: row.id, mode });
+    setAmount(
+      mode === "physical-count" && Number.isFinite(row.physical)
+        ? String(row.physical)
+        : "",
+    );
+    setDay(today());
+    setError("");
+  }
+  function startPick(mode) {
+    setSearch("");
+    setFilter("Todos");
+    setPick(mode);
+  }
+  function clearPending() {
+    setPending(null);
+    try {
+      sessionStorage.removeItem("cyara:pending-movement");
+    } catch {}
+  }
+  async function persist(operation) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      setPending(operation);
+      try {
+        sessionStorage.setItem(
+          "cyara:pending-movement",
+          JSON.stringify(operation),
+        );
+      } catch {}
+      const response = await api("/api/movements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+        body: JSON.stringify(operation),
+      });
+      const result = await response.json();
+      clearPending();
+      setEditor(null);
+      await refresh();
+      setNotice("Lançamento confirmado · " + displayTime(result.updatedAt));
+    } catch (e) {
+      if (e.status && e.status < 500) {
+        clearPending();
+        if (e.status === 409) await refresh().catch(() => {});
+      }
+      setError(e.message);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+  function submit(e) {
+    e.preventDefault();
+    const operation = {
+      id: crypto.randomUUID(),
+      revision: snapshot.revision,
+      code: editor.code,
+      mode: editor.mode,
+      amount: Number(amount),
+      day,
+    };
+    if (!amount.trim() || !Number.isFinite(operation.amount)) return;
+    persist(operation);
+  }
+  async function readPhoto(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setCameraStatus("Lendo a etiqueta…");
+    setCameraCandidates([]);
+    const url = URL.createObjectURL(file);
+    try {
+      const { BrowserMultiFormatReader } = await import("@zxing/browser");
+      const reader = new BrowserMultiFormatReader();
+      const code = (await reader.decodeFromImageUrl(url)).getText().trim();
+      const candidates = rows.filter(
+        (row) => row.id === code || row.p12 === code,
+      );
+      if (candidates.length === 1) {
+        setCameraStatus("");
+        select(candidates[0]);
+      } else if (candidates.length) {
+        setCameraCandidates(candidates);
+        setCameraStatus("Escolha o material correspondente.");
+      } else
+        setCameraStatus(
+          "Código " + code + " lido. Ele não consta no cadastro oficial.",
+        );
+    } catch {
+      setCameraStatus(
+        "Código não identificado. Aproxime a etiqueta ou consulte pelo código.",
+      );
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  const editing = editor ? rows.find((row) => row.id === editor.code) : null;
+  const moduleName = route.startsWith("module/") ? route.slice(7) : null;
+  if (authRequired) return <Login onLogin={() => refresh()} />;
+  if (!snapshot)
+    return (
+      <div className="workspace-root startup">
+        <Logo />
+        {loading ? (
+          <>
+            <span className="loading-orbit" />
+            <h1>Carregando seu estoque</h1>
+          </>
+        ) : (
+          <>
+            <WifiOff size={32} />
+            <h1>Não foi possível conectar</h1>
+            <p>{error}</p>
+            <button
+              className="primary"
+              onClick={() => {
+                setLoading(true);
+                refresh().catch(() => {});
+              }}
+            >
+              Tentar novamente
+            </button>
+          </>
+        )}
+      </div>
+    );
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="workspace-root miniapp-root">
+        <header className="global-header">
+          <Logo />
+          <span className="mini-unit">Hospital Osasco</span>
+          <button
+            className="command-trigger"
+            onClick={() => {
+              setSearch("");
+              setFilter("Todos");
+              setPick("lookup");
+            }}
+          >
+            <Search size={16} />
+            <span>Buscar material ou código</span>
+          </button>
+          <span className={"mini-sync " + (!online || error ? "unsynced" : "")}>
+            <i />
+            {online
+              ? error
+                ? "Verificar conexão"
+                : "Sincronizado"
+              : "Sem conexão"}
+          </span>
+          <button
+            className="icon-button"
+            aria-label="Abrir menu"
+            onClick={() => setMenu(true)}
+          >
+            <MoreHorizontal size={23} />
+          </button>
+        </header>
+        <div className="workspace-layout">
+          <nav
+            className="navigation-rail mini-nav"
+            aria-label="Navegação principal"
+          >
+            {[
+              ["home", "Início", LayoutGrid],
+              ["materials", "Materiais", Package],
+              ["scan", "Ler etiqueta", ScanLine],
+              ["receive", "Receber", ArrowDownToLine],
+              ["more", "Mais", MoreHorizontal],
+            ].map(([name, label, Icon]) => (
+              <button
+                key={name}
+                aria-label={label}
+                aria-current={active === name ? "page" : undefined}
+                className={name === "scan" ? "scanner-nav" : ""}
+                onClick={() =>
+                  name === "scan"
+                    ? (setCameraStatus(""), setCamera(true))
+                    : name === "receive"
+                      ? startPick("entry")
+                      : name === "more"
+                        ? setMenu(true)
+                        : navigate(name)
+                }
+              >
+                <Icon size={21} />
+                <span>{label === "Ler etiqueta" ? "Ler" : label}</span>
+              </button>
+            ))}
+          </nav>
+          <main className="main-workspace mini-main">
+            <InstallUpdate
+              busy={
+                saving ||
+                Boolean(editor) ||
+                Boolean(pending) ||
+                Boolean(moduleName)
+              }
+            />
+            {!online && (
+              <div className="feedback" role="status">
+                <WifiOff size={17} />
+                Sem conexão. Os dados exibidos são da última leitura.
+              </div>
+            )}
+            {pending && (
+              <div className="feedback pending-warning" role="alert">
+                <span>Há um lançamento aguardando confirmação.</span>
+                <button
+                  disabled={saving || !online}
+                  onClick={() => persist(pending)}
+                >
+                  {saving ? "Verificando…" : "Verificar lançamento"}
+                </button>
+              </div>
+            )}
+            {notice && (
+              <div className="feedback" role="status">
+                <Check size={17} />
+                {notice}
+                <button
+                  className="icon-button"
+                  aria-label="Fechar confirmação"
+                  onClick={() => setNotice("")}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
+            {error && !editor && (
+              <div className="feedback" role="alert">
+                <span>{error}</span>
+                <button
+                  className="icon-button"
+                  aria-label="Atualizar estoque"
+                  onClick={() => refresh().catch(() => {})}
+                >
+                  <RefreshCw size={17} />
+                </button>
+              </div>
+            )}
+            {active === "home" ? (
+              <>
+                <div className="workspace-heading">
+                  <div className="page-title">
+                    <h1>Seu almoxarifado</h1>
+                    <p className="mini-last-change">
+                      Última alteração · {displayTime(snapshot.updatedAt)}
+                    </p>
+                  </div>
+                  <button
+                    className="primary small"
+                    onClick={() => startPick("entry")}
+                  >
+                    <Plus size={16} />
+                    <span>Nova entrada</span>
+                  </button>
+                </div>
+                {!snapshot.state.settings.confirmed && (
+                  <button
+                    className="assumption-note"
+                    onClick={() => navigate("module/settings")}
+                  >
+                    Consumo CD30 × 7 estimado. Confirmar parâmetros
+                    <ChevronRight size={13} />
+                  </button>
+                )}
+                <VisualDashboard
+                  items={rows}
+                  activity={activities}
+                  liveState={snapshot.state}
+                  onNavigate={(name, status = "Todos", id) => {
+                    setFilter(status);
+                    if (id) navigate("item/" + id);
+                    else
+                      navigate(
+                        name === "Histórico"
+                          ? "history"
+                          : name === "Recebimentos"
+                            ? "receipts"
+                            : "materials",
+                      );
+                  }}
+                  onEntry={() => startPick("entry")}
+                  onCount={() => startPick("physical-count")}
+                  onSearch={() => {
+                    setCameraStatus("");
+                    setCamera(true);
+                  }}
+                />
+              </>
+            ) : active === "materials" ? (
+              <>
+                <div className="workspace-heading">
+                  <div className="page-title">
+                    <h1>Materiais</h1>
+                    <p className="mini-last-change">
+                      {fmt(rows.length)} códigos oficiais
+                    </p>
+                  </div>
+                  <button
+                    className="icon-button"
+                    aria-label="Ler etiqueta"
+                    onClick={() => {
+                      setCameraStatus("");
+                      setCamera(true);
+                    }}
+                  >
+                    <ScanLine size={24} />
+                  </button>
+                </div>
+                <label className="mini-search">
+                  <Search size={18} />
+                  <input
+                    type="search"
+                    placeholder="Código, P12 ou descrição"
+                    aria-label="Buscar no cadastro"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </label>
+                <div className="mini-filters">
+                  {["Todos", "Crítico", "A conferir", "Divergência"].map(
+                    (name) => (
+                      <button
+                        key={name}
+                        aria-pressed={filter === name}
+                        onClick={() => setFilter(name)}
+                      >
+                        {name}
+                      </button>
+                    ),
+                  )}
+                </div>
+                <div className="mini-material-list">
+                  {matches.slice(0, limit).map((row) => (
+                    <MaterialCard
+                      key={row.id}
+                      row={row}
+                      onClick={() => select(row)}
+                    />
+                  ))}
+                </div>
+                {!matches.length && (
+                  <p className="empty">
+                    Nenhum material encontrado. Tente código ou P12.
+                  </p>
+                )}
+                {limit < matches.length && (
+                  <button
+                    className="subtle-button full load-more"
+                    onClick={() => setLimit((n) => n + 30)}
+                  >
+                    Mostrar mais · {fmt(matches.length - limit)} restantes
+                  </button>
+                )}
+              </>
+            ) : active === "history" || active === "receipts" ? (
+              <>
+                <div className="workspace-heading">
+                  <div className="page-title">
+                    <h1>
+                      {active === "history" ? "Movimentações" : "Recebimentos"}
+                    </h1>
+                    <p className="mini-last-change">
+                      {active === "history"
+                        ? activities.length + " registros de auditoria"
+                        : receipts.length + " registros consolidados"}
+                    </p>
+                  </div>
+                </div>
+                {(active === "history"
+                  ? activities
+                  : receipts.map((row) => ({
+                      title: row.name,
+                      name:
+                        row.code +
+                        " · " +
+                        row.day.split("-").reverse().join("/") +
+                        " · " +
+                        (row.event || "principal"),
+                      value: fmt(row.confirmed),
+                      time: row.loaded
+                        ? displayTime(row.loaded)
+                        : "Horário desconhecido",
+                      detail:
+                        "Solicitado " +
+                        fmt(row.requested) +
+                        " · Confirmado " +
+                        fmt(row.confirmed),
+                      type: "entry",
+                    }))
+                )
+                  .slice(0, limit)
+                  .map((row, i) => (
+                    <details className="mini-history-row" key={i}>
+                      <summary>
+                        <span className="event-icon">
+                          {row.type === "entry" ? (
+                            <ArrowDownToLine size={17} />
+                          ) : (
+                            <ClipboardCheck size={17} />
+                          )}
+                        </span>
+                        <span>
+                          <b>{row.title}</b>
+                          <small>{row.name}</small>
+                          <small>{row.time}</small>
+                        </span>
+                        <strong>{row.value}</strong>
+                        <ChevronRight size={14} />
+                      </summary>
+                      <p>{row.detail || row.source}</p>
+                    </details>
+                  ))}
+                {limit <
+                  (active === "history" ? activities : receipts).length && (
+                  <button
+                    className="subtle-button full"
+                    onClick={() => setLimit((n) => n + 30)}
+                  >
+                    Mostrar mais
+                  </button>
+                )}
+              </>
+            ) : moduleName && modules[moduleName] ? (
+              <>
+                <div className="workspace-heading">
+                  <div className="page-title">
+                    <h1>{modules[moduleName][0]}</h1>
+                  </div>
+                  <button
+                    className="icon-button"
+                    aria-label="Voltar ao início"
+                    onClick={() => navigate("home")}
+                  >
+                    <ArrowLeft size={20} />
+                  </button>
+                </div>
+                <LegacyModule name={moduleName} />
+              </>
+            ) : (
+              <div className="empty">
+                <h1>Página não encontrada</h1>
+                <button className="primary" onClick={() => navigate("home")}>
+                  Ir para o início
+                </button>
+              </div>
+            )}
+          </main>
+        </div>
+        <Sheet
+          open={Boolean(selected)}
+          onOpenChange={(open) => {
+            if (!open) navigate("materials");
+          }}
+          title="Material"
+        >
+          <>
+            {selected && (
+              <>
+                <div className="live-detail-head">
+                  <span className="item-box">
+                    <Package size={29} />
+                  </span>
+                  <span className="material-id">
+                    {selected.id} · P12 {selected.p12 || "—"}
+                  </span>
+                </div>
+                <h2 className="live-item-title">{selected.name}</h2>
+                <p className="live-item-category">{selected.presentation}</p>
+                <div className="balances">
+                  <div>
+                    <label>Sistêmico</label>
+                    <strong>{fmt(selected.system)}</strong>
+                    <span>
+                      {selected.system === null
+                        ? "Sem saldo informado"
+                        : "unidades"}
+                    </span>
+                  </div>
+                  <div>
+                    <label>Físico</label>
+                    <strong>{fmt(selected.physical)}</strong>
+                    <span>
+                      {selected.physical === null
+                        ? "Sem saldo informado"
+                        : "unidades"}
+                    </span>
+                  </div>
+                </div>
+                <div className="discrepancy">
+                  <ClipboardCheck size={16} />
+                  <span>Divergência</span>
+                  <b>
+                    {Number.isFinite(selected.system) &&
+                    Number.isFinite(selected.physical)
+                      ? fmt(selected.physical - selected.system)
+                      : "Sem comparação"}
+                  </b>
+                </div>
+                <p className="mini-last-change">
+                  Última alteração do material ·{" "}
+                  {displayTime(selected.updatedAt)}
+                </p>
+                <div className="live-detail-actions">
+                  <button
+                    className="primary"
+                    disabled={!online || saving || Boolean(pending)}
+                    onClick={() => openMovement(selected, "entry")}
+                  >
+                    <Plus size={17} />
+                    Registrar entrada
+                  </button>
+                  <button
+                    className="subtle-button"
+                    disabled={!online || saving || Boolean(pending)}
+                    onClick={() => openMovement(selected, "physical-count")}
+                  >
+                    <NotebookPen size={17} />
+                    Contagem física
+                  </button>
+                  <button
+                    className="subtle-button"
+                    disabled={!online || saving || Boolean(pending)}
+                    onClick={() => openMovement(selected, "withdrawal")}
+                  >
+                    <ArrowUpRight size={17} />
+                    Retirada física
+                  </button>
+                </div>
+                <dl className="properties">
+                  <div>
+                    <dt>Referência sistêmica</dt>
+                    <dd>{selected.raw.sd || "Sem data"}</dd>
+                  </div>
+                  <div>
+                    <dt>Referência física</dt>
+                    <dd>{selected.raw.fd || "Sem data"}</dd>
+                  </div>
+                  <div>
+                    <dt>Registro sistêmico</dt>
+                    <dd>{displayTime(selected.raw.st)}</dd>
+                  </div>
+                  <div>
+                    <dt>Registro físico</dt>
+                    <dd>{displayTime(selected.raw.ft)}</dd>
+                  </div>
+                  <div>
+                    <dt>Origem física</dt>
+                    <dd>{selected.source}</dd>
+                  </div>
+                  <div>
+                    <dt>Consumo semanal</dt>
+                    <dd>
+                      {fmt(selected.weekly)}{" "}
+                      {selected.raw.manual === null ? "(estimado)" : ""}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Meta</dt>
+                    <dd>{fmt(selected.target)}</dd>
+                  </div>
+                </dl>
+                <h3 className="mini-subheading">Substitutos oficiais</h3>
+                <p className="mini-subcopy">
+                  Confira apresentação e unidade antes de substituir.
+                </p>
+                {selected.subs.map((code) => {
+                  const row = rows.find((item) => item.id === code);
+                  return row ? (
+                    <MaterialCard
+                      key={code}
+                      row={row}
+                      onClick={() => select(row)}
+                    />
+                  ) : (
+                    <p key={code}>{code} · código sem cadastro</p>
+                  );
+                })}
+                {!selected.subs.length && (
+                  <p className="mini-subcopy">
+                    Nenhum substituto oficial informado.
+                  </p>
+                )}
+              </>
+            )}
+          </>
+        </Sheet>
+        <Sheet
+          open={Boolean(pick)}
+          onOpenChange={(open) => {
+            if (!open) setPick(null);
+          }}
+          title={pick === "lookup" ? "Buscar material" : "Escolha o material"}
+        >
+          <label className="mini-search">
+            <Search size={18} />
+            <input
+              autoFocus
+              type="search"
+              aria-label="Buscar para lançamento"
+              placeholder="Código, P12 ou descrição"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <div className="picker-results">
+            {matches.slice(0, 30).map((row) => (
+              <MaterialCard
+                row={row}
+                key={row.id}
+                onClick={() => {
+                  const mode = pick;
+                  setPick(null);
+                  if (mode === "lookup") select(row);
+                  else openMovement(row, mode);
+                }}
+              />
+            ))}
+          </div>
+          <p className="mini-subcopy">
+            Use cod: ou p12: para buscar pelo identificador exato.
+          </p>
+        </Sheet>
+        <Sheet
+          open={camera}
+          onOpenChange={setCamera}
+          title="Consultar etiqueta"
+        >
+          <div className="camera-target">
+            <SupplyGlyph kind="scan" />
+          </div>
+          <p className="mini-subcopy">
+            Fotografe o código de barras ou QR da etiqueta.
+          </p>
+          <label className="primary full camera-file">
+            <ScanLine size={20} />
+            Fotografar etiqueta
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={readPhoto}
+            />
+          </label>
+          <button
+            className="subtle-button full"
+            onClick={() => {
+              setCamera(false);
+              setSearch("");
+              setFilter("Todos");
+              setPick("lookup");
+            }}
+          >
+            Digitar código
+          </button>
+          <p role="status" className="mini-subcopy">
+            {cameraStatus}
+          </p>
+          {cameraCandidates.map((row) => (
+            <MaterialCard key={row.id} row={row} onClick={() => select(row)} />
+          ))}
+        </Sheet>
+        <Sheet
+          open={Boolean(editor)}
+          onOpenChange={(open) => {
+            if (!open && !saving) setEditor(null);
+          }}
+          title={editor ? modes[editor.mode] : "Lançamento"}
+        >
+          <>
+            {editing && (
+              <form className="live-form" onSubmit={submit}>
+                <h3>{editing.name}</h3>
+                <p className="mini-subcopy">
+                  {editing.id} · Confira unidade e data do lançamento.
+                </p>
+                <label>
+                  Tipo de lançamento
+                  <select
+                    disabled={saving || Boolean(pending)}
+                    value={editor.mode}
+                    onChange={(e) => {
+                      setEditor({ ...editor, mode: e.target.value });
+                      setAmount("");
+                    }}
+                  >
+                    {Object.entries(modes).map(([mode, label]) => (
+                      <option key={mode} value={mode}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Quantidade
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min={editor.mode.endsWith("count") ? 0 : 0.000001}
+                    step="any"
+                    required
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    disabled={saving || Boolean(pending)}
+                  />
+                </label>
+                <label>
+                  Data de referência
+                  <input
+                    type="date"
+                    max={today()}
+                    required
+                    value={day}
+                    onChange={(e) => setDay(e.target.value)}
+                    disabled={saving || Boolean(pending)}
+                  />
+                </label>
+                <div className="live-calculation">
+                  <span>
+                    Sistêmico atual <b>{fmt(editing.system)}</b>
+                  </span>
+                  <span>
+                    Físico atual <b>{fmt(editing.physical)}</b>
+                  </span>
+                </div>
+                {editor.mode === "entry" && amount !== "" && (
+                  <p className="calculation-result">
+                    Após a entrada · Sistêmico{" "}
+                    {fmt((editing.system ?? 0) + Number(amount))} · Físico{" "}
+                    {fmt((editing.physical ?? 0) + Number(amount))}
+                  </p>
+                )}
+                {editor.mode === "entry" && (
+                  <p className="mini-subcopy">
+                    Registre cada recebimento uma única vez: pela entrada manual
+                    ou pela importação do espelho.
+                  </p>
+                )}
+                {editor.mode === "physical-count" && (
+                  <p className="mini-subcopy">
+                    A contagem registra o saldo físico final. O saldo sistêmico
+                    tem atualização independente.
+                  </p>
+                )}
+                {error && (
+                  <p role="alert" className="form-error">
+                    {error}
+                  </p>
+                )}
+                <button
+                  className="primary full"
+                  type="submit"
+                  disabled={saving || !online || Boolean(pending)}
+                >
+                  {saving ? (
+                    <RefreshCw size={18} className="spinning" />
+                  ) : (
+                    <Check size={18} />
+                  )}
+                  Confirmar lançamento
+                </button>
+                {pending && (
+                  <button
+                    className="subtle-button full"
+                    type="button"
+                    disabled={saving || !online}
+                    onClick={() => persist(pending)}
+                  >
+                    Verificar lançamento pendente
+                  </button>
+                )}
+              </form>
+            )}
+          </>
+        </Sheet>
+        <Sheet open={menu} onOpenChange={setMenu} title="Seu Cyara">
+          <div className="mini-menu">
+            {Object.entries(modules).map(([name, [label, Icon]]) => (
+              <button key={name} onClick={() => navigate("module/" + name)}>
+                <span>
+                  <Icon size={21} />
+                </span>
+                <b>{label}</b>
+                <ChevronRight size={16} />
+              </button>
+            ))}
+            <button
+              onClick={async () => {
+                if (install) {
+                  await install.prompt();
+                  setInstall(null);
+                } else setInstallHelp(true);
+              }}
+            >
+              <span>
+                <Download size={21} />
+              </span>
+              <b>Instalar no celular</b>
+              <ChevronRight size={16} />
+            </button>
+            <button
+              onClick={async () => {
+                await api("/logout", {
+                  method: "POST",
+                  headers: { "X-HSB-Request": "1" },
+                });
+                setSnapshot(null);
+                setAuthRequired(true);
+              }}
+            >
+              <span>
+                <LogOut size={21} />
+              </span>
+              <b>Sair da conta</b>
+            </button>
+          </div>
+        </Sheet>
+        <Sheet
+          open={installHelp}
+          onOpenChange={setInstallHelp}
+          title="Adicionar à tela inicial"
+        >
+          <p className="mini-subcopy">
+            No iPhone, abra o Cyara no Safari, toque em Compartilhar e escolha
+            Adicionar à Tela de Início.
+          </p>
+          <p className="mini-subcopy">
+            No Android, abra o menu do Chrome e escolha Instalar aplicativo ou
+            Adicionar à tela inicial.
+          </p>
+        </Sheet>
+      </div>
+    </MotionConfig>
+  );
+}
+function MaterialCard({ row, onClick }) {
+  return (
+    <button className="live-material" onClick={onClick}>
+      <span className="live-material-icon">
+        <Package size={22} />
+      </span>
+      <span>
+        <b>{row.name}</b>
+        <small>
+          {row.id} · P12 {row.p12 || "—"}
+        </small>
+        <span className="live-material-values">
+          <span>
+            S <strong>{fmt(row.system)}</strong>
+          </span>
+          <span>
+            F <strong>{fmt(row.physical)}</strong>
+          </span>
+          <em
+            className={
+              row.critical ? "critical" : row.validation ? "review" : ""
+            }
+          >
+            {row.status}
+          </em>
+        </span>
+      </span>
+      <ChevronRight size={17} />
+    </button>
+  );
+}
+function Login({ onLogin }) {
+  const [password, setPassword] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  return (
+    <div className="workspace-root miniapp-root startup mini-login">
+      <Logo />
+      <SupplyGlyph kind="delivery" />
+      <h1>Seu almoxarifado, na mão.</h1>
+      <form
+        className="live-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setError("");
+          try {
+            await api("/login", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-HSB-Request": "1",
+              },
+              body: JSON.stringify({ password }),
+            });
+            await onLogin();
+          } catch (e) {
+            setError(e.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <label>
+          Senha de acesso
+          <input
+            type="password"
+            autoComplete="current-password"
+            required
+            maxLength={256}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+        <button className="primary full" disabled={busy}>
+          {busy ? "Entrando…" : "Entrar no Cyara"}
+        </button>
+      </form>
+      <InstallUpdate busy={busy} />
+    </div>
+  );
+}
+function Sheet({ open, onOpenChange, title, children }) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal container={document.querySelector(".miniapp-root")}>
+        <Dialog.Overlay className="mini-sheet-overlay" />
+        <Dialog.Content
+          className="mini-sheet"
+          onOpenAutoFocus={(e) => {
+            if (window.innerWidth < 641) e.preventDefault();
+          }}
+        >
+          <div className="sheet-handle" />
+          <header>
+            <Dialog.Title>{title}</Dialog.Title>
+            <Dialog.Close className="icon-button" aria-label="Fechar painel">
+              <X size={21} />
+            </Dialog.Close>
+          </header>
+          <Dialog.Description className="sr-only">
+            {title} no Cyara
+          </Dialog.Description>
+          <div className="sheet-body">{children}</div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+function LegacyModule({ name }) {
+  const [height, setHeight] = useState(900),
+    [ready, setReady] = useState(false);
+  useEffect(() => {
+    setReady(false);
+    const listener = (e) => {
+      if (
+        e.origin === location.origin &&
+        e.data?.type === "cyara:module-height"
+      )
+        setHeight(Math.max(500, Math.min(e.data.height, 20000)));
+    };
+    window.addEventListener("message", listener);
+    return () => window.removeEventListener("message", listener);
+  }, [name]);
+  return (
+    <div className="legacy-module">
+      {!ready && (
+        <div className="module-loading">
+          <span className="loading-orbit" />
+          Carregando módulo…
+        </div>
+      )}
+      <iframe
+        key={name}
+        title={modules[name][0]}
+        src={"/operacao/?embed=1&view=" + name}
+        style={{ height }}
+        onLoad={() => setReady(true)}
+      />
+      <a className="module-external" href={"/operacao/?view=" + name}>
+        Abrir módulo em tela inteira
+        <ArrowUpRight size={14} />
+      </a>
+    </div>
+  );
+}
