@@ -11,9 +11,9 @@ jobs:
       - name: Verificar frontend e saúde da API
         run: |
           for attempt in {1..12}; do
-            if curl -fsS --max-time 10 'https://cyara.com.br/assets/app.js?release=af6fe9f' | grep -F 'validation = monitored && staleDecision' >/dev/null &&
+            if curl -fsS --max-time 10 'https://cyara.com.br/assets/app.js?release=f2aa7f0' | grep -F 'const systemAfter = (x.s ?? 0) + r.confirmed' >/dev/null &&
                curl -fsS --max-time 10 'https://api.cyara.com.br/health' | grep -F '"status":"ok"' >/dev/null; then
-              echo 'Fila preventiva atualizada e API acessível'
+              echo 'Recebimento acumulativo publicado e API acessível'
               exit 0
             fi
             sleep 10
