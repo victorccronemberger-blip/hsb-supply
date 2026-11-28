@@ -134,8 +134,11 @@ function physicalLabel(x) {
       : "Manual / contagem";
 }
 function applyReceiptStock(x, r, at, record = true) {
-  if (!x || !number(r.saldo)) return [false, false];
+  if (!x || !number(r.confirmed) || r.confirmed <= 0) return [false, false];
+  const systemAfter = (x.s ?? 0) + r.confirmed;
+  const physicalAfter = (x.f ?? 0) + r.confirmed;
   let sOK =
+    systemAfter <= Number.MAX_SAFE_INTEGER &&
     (!x.sd || r.day > x.sd || (r.day === x.sd && x.source !== "Manual")) &&
     !(
       x.s === null &&
@@ -149,6 +152,7 @@ function applyReceiptStock(x, r, at, record = true) {
         }).format(new Date(x.st))
     );
   let fOK =
+    physicalAfter <= Number.MAX_SAFE_INTEGER &&
     (!x.fd || r.day > x.fd || (r.day === x.fd && x.fsource !== "Manual")) &&
     !(
       x.f === null &&
@@ -173,13 +177,13 @@ function applyReceiptStock(x, r, at, record = true) {
       fsource: x.fsource,
     };
     if (sOK) {
-      x.s = r.saldo;
+      x.s = systemAfter;
       x.sd = r.day;
       x.st = at;
       x.source = "Espelho";
     }
     if (fOK) {
-      x.f = r.saldo;
+      x.f = physicalAfter;
       x.fd = r.day;
       x.ft = at;
       x.fsource = "Espelho";
@@ -202,6 +206,7 @@ function applyReceiptStock(x, r, at, record = true) {
             fsource: x.fsource,
           },
           arquivo: r.file,
+          quantidadeRecebida: r.confirmed,
         }),
       });
   }
@@ -332,6 +337,7 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
+const receiptIdentity = r => r.day + "|" + r.code;
 function activeReceipts() {
   let active = new Map();
   for (const r of state.receipts) active.set(r.day + "|" + r.code, r);
@@ -1007,7 +1013,7 @@ function importView() {
     ) +
     `<div class="drop" id="drop"><div style="font-size:36px;color:#147b68">↑</div><h2>Arraste o espelho de recebimento</h2><p>Arquivos .xlsx ou .xlsm · unidade HSB · aba Manobra</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Selecionar arquivo</button><div id="loading" class="muted"></div></div>` +
     (p
-      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo ausente", p.missing, "Mantém saldo anterior", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. O Saldo alimenta os dois campos, de forma independente. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0"><button class="btn primary" onclick="commitImport()">Confirmar importação</button><button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
+      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A quantidade na coluna Confirmação é somada a cada saldo quando a entrada é elegível. Revisões da mesma data e código ficam no histórico. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0"><button class="btn primary" onclick="commitImport()">Confirmar importação</button><button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
           ["Código", "Descrição", "Saldo", "Solicitado", "Confirmado"],
           p.recs
             .slice(0, 10)
@@ -1077,18 +1083,20 @@ function commitImport() {
   if (
     p.conflicts &&
     !confirm(
-      "Há registros alterados para a mesma data/código. Manter o histórico e aplicar a nova carga quando não for mais antiga?",
+      "Há registros alterados para a mesma data e código. Essas revisões serão registradas apenas no histórico. Continuar?",
     )
   )
     return;
   let keys = new Set(state.receipts.map(recKey)),
     fresh = p.recs.filter((r) => !keys.has(recKey(r))),
+    prior = new Set(state.receipts.map(receiptIdentity)),
     at = stamp(),
     countS = 0,
     countF = 0;
   for (let r of fresh) {
     r.loaded = at;
     state.receipts.push(r);
+    if (prior.has(receiptIdentity(r))) continue;
     let [a, b] = applyReceiptStock(map.get(r.code), r, at);
     countS += Number(a);
     countF += Number(b);
@@ -2072,11 +2080,11 @@ function emailProjected(p) {
   if (projection?.file === p && projection.base === reference)
     return projection.rows;
   let clones = new Map(),
-    keys = new Set(state.receipts.map(recKey)),
+    prior = new Set(state.receipts.map(receiptIdentity)),
     at = stamp();
   for (let r of p.recs) {
     let x = map.get(r.code);
-    if (!x || keys.has(recKey(r))) continue;
+    if (!x || prior.has(receiptIdentity(r))) continue;
     let c = { ...x };
     applyReceiptStock(c, r, at, false);
     clones.set(c.code, c);
