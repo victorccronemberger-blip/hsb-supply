@@ -1,6 +1,11 @@
 * {
   box-sizing: border-box;
 }
+#save-status[data-updated]::after {
+  content: attr(data-updated);
+  display: block;
+  font-size: 10px;
+}
 .login {
   margin: 0;
   color: #173448;

@@ -9,6 +9,7 @@
     window.hsbBoot = {
       state: await response.json(),
       revision: Number(response.headers.get("X-HSB-Revision")),
+      updatedAt: response.headers.get("X-HSB-Updated-At"),
     };
     const script = document.createElement("script");
     script.src = "/assets/app.js";

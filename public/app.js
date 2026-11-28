@@ -2469,7 +2469,9 @@ function save(restore = false) {
               ? "Sua sessão expirou."
               : "O servidor não confirmou a gravação.",
         );
-      revision = (await response.json()).revision;
+      const committed = await response.json();
+      revision = committed.revision;
+      showLastChange(committed.updatedAt);
       lastConfirmed = snapshot;
       if (ticket === serial) {
         dirty = false;
@@ -2487,12 +2489,18 @@ function save(restore = false) {
   });
   return queued;
 }
+function showLastChange(timestamp) {
+  const status = $("save-status");
+  if (timestamp) status.dataset.updated = "Última alteração: " + time(timestamp);
+  else delete status.dataset.updated;
+}
 async function init() {
   revision = window.hsbBoot.revision;
   lastConfirmed = structuredClone(state);
   index();
   render();
   $("save-status").textContent = "Sincronizado";
+  showLastChange(window.hsbBoot.updatedAt);
   async function refresh() {
     if (
       document.hidden ||
@@ -2523,6 +2531,7 @@ async function init() {
           return;
         state = fresh;
         revision = Number(response.headers.get("X-HSB-Revision"));
+        showLastChange(response.headers.get("X-HSB-Updated-At"));
         lastConfirmed = structuredClone(fresh);
         cacheRows = null;
         index();

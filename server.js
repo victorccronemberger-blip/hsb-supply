@@ -21,10 +21,20 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5
 CREATE TABLE IF NOT EXISTS inventory (id INTEGER PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);`);
 const initial = readFileSync(join(root, "private/initial.json"), "utf8");
-db.prepare("INSERT OR IGNORE INTO inventory VALUES (1,1,?)").run(initial);
-const one = db.prepare("SELECT rev,body FROM inventory WHERE id=1");
+db.exec("BEGIN IMMEDIATE");
+try {
+  if (!db.prepare("PRAGMA table_info(inventory)").all().some(column => column.name === "updated_at"))
+    db.exec("ALTER TABLE inventory ADD COLUMN updated_at TEXT");
+  db.prepare("INSERT OR IGNORE INTO inventory (id,rev,body) VALUES (1,1,?)").run(initial);
+  db.exec("COMMIT");
+} catch (error) {
+  db.exec("ROLLBACK");
+  throw error;
+}
+const one = db.prepare("SELECT rev,body,updated_at AS updatedAt FROM inventory WHERE id=1");
+const revisionInfo = db.prepare("SELECT rev,updated_at AS updatedAt FROM inventory WHERE id=1");
 const update = db.prepare(
-  "UPDATE inventory SET rev=rev+1,body=? WHERE id=1 AND rev=?",
+  "UPDATE inventory SET rev=rev+1,body=?,updated_at=? WHERE id=1 AND rev=?",
 );
 const fields = new Set([
   "s",
@@ -65,7 +75,7 @@ app.use((req, res, next) => {
     res.vary("Origin");
     res.set("Access-Control-Allow-Origin", origin);
     res.set("Access-Control-Allow-Credentials", "true");
-    res.set("Access-Control-Expose-Headers", "X-HSB-Revision");
+    res.set("Access-Control-Expose-Headers", "X-HSB-Revision, X-HSB-Updated-At");
     if (req.method === "OPTIONS") {
       res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.set("Access-Control-Allow-Headers", "Content-Type, X-HSB-Request");
@@ -166,11 +176,12 @@ app.post("/logout", (req, res) => {
 });
 app.get("/app", (_, res) => res.sendFile(join(root, "app.html")));
 app.get("/api/state", (_, res) => {
-  const { rev, body } = one.get();
+  const { rev, body, updatedAt } = one.get();
+  if (updatedAt !== null) res.set("X-HSB-Updated-At", updatedAt);
   res.set("X-HSB-Revision", String(rev)).type("json").send(body);
 });
 app.get("/api/revision", (_, res) =>
-  res.json(db.prepare("SELECT rev FROM inventory WHERE id=1").get()),
+  res.json(revisionInfo.get()),
 );
 app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   const { revision, delta, restore } = req.body || {};
@@ -183,9 +194,10 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   } catch {
     return res.sendStatus(422);
   }
-  if (!update.run(JSON.stringify(state), revision).changes)
+  const updatedAt = new Date().toISOString();
+  if (!update.run(JSON.stringify(state), updatedAt, revision).changes)
     return res.sendStatus(409);
-  res.json({ revision: revision + 1 });
+  res.json({ revision: revision + 1, updatedAt });
 });
 app.use((err, req, res, next) => res.sendStatus(err.status || 500));
 app.listen(Number(process.env.PORT || 3000), local ? "127.0.0.1" : "0.0.0.0");
