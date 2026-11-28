@@ -231,6 +231,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
       : { ...defaults, ...overrides };
   };
   const allowed = (req, permission) => {
+    if (!liveSession(req)) return false;
     const user = req.user
       ? db
           .prepare("SELECT * FROM users WHERE id=? AND status='active'")
@@ -247,6 +248,7 @@ export function installAuth(app, db, { bootstrapHash, local }) {
   };
   const admin = (req) => {
     if (
+      !liveSession(req) ||
       !req.user ||
       !db
         .prepare(
@@ -277,6 +279,10 @@ export function installAuth(app, db, { bootstrapHash, local }) {
     (req.headers.cookie || "").match(
       /(?:^|;\s*)hsb=([a-f0-9]{64})(?:;|$)/,
     )?.[1] || "";
+  const liveSession = (req) =>
+    !!db
+      .prepare("SELECT 1 FROM sessions WHERE token=? AND expires>?")
+      .get(digest(tokenFor(req)), Date.now());
   const event = (action, actor, subject) =>
     db
       .prepare(
@@ -369,7 +375,10 @@ export function installAuth(app, db, { bootstrapHash, local }) {
           p: 1,
           maxmem: 64 * 1024 * 1024,
         });
-        if (!timingSafeEqual(actual, Buffer.from(bootstrapStored, "hex")))
+        if (
+          countUsers() !== 0 ||
+          !timingSafeEqual(actual, Buffer.from(bootstrapStored, "hex"))
+        )
           throw problem(401, "Confira os dados de acesso e tente novamente.");
         openSession(req, res, null);
         return res.sendStatus(204);
@@ -381,14 +390,21 @@ export function installAuth(app, db, { bootstrapHash, local }) {
         password,
         user?.password_hash || dummy,
       );
-      if (!valid || !user) {
+      const currentUser = user
+        ? db.prepare("SELECT * FROM users WHERE id=?").get(user.id)
+        : null;
+      if (
+        !valid ||
+        !currentUser ||
+        currentUser.password_hash !== user.password_hash
+      ) {
         event("login_failed", null, user?.id);
         throw problem(401, "Confira matrícula e senha e tente novamente.");
       }
-      if (user.status !== "active")
+      if (currentUser.status !== "active")
         throw problem(
           403,
-          user.status === "pending"
+          currentUser.status === "pending"
             ? "Seu cadastro aguarda aprovação da administração."
             : "Seu acesso está indisponível. Procure a administração.",
         );
@@ -737,9 +753,11 @@ export function installAuth(app, db, { bootstrapHash, local }) {
       db.exec("BEGIN IMMEDIATE");
       try {
         // Password may have changed while this request was hashing.
+        if (!liveSession(req))
+          throw problem(401, "Sua sessão foi encerrada. Entre novamente.");
         const result = db
           .prepare(
-            "UPDATE users SET password_hash=?,password_changed_at=?,updated_at=?,version=version+1 WHERE id=? AND password_hash=?",
+            "UPDATE users SET password_hash=?,password_changed_at=?,updated_at=?,version=version+1 WHERE id=? AND password_hash=? AND status='active'",
           )
           .run(hashed, now, now, req.user.id, req.user.password_hash);
         if (!result.changes)

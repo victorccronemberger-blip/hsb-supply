@@ -218,7 +218,7 @@ app.get("/health", (_, res) =>
     status: "ok",
     rulesVersion: 2,
     miniappVersion: 1,
-    authVersion: 2,
+    authVersion: 3,
   }),
 );
 app.use(

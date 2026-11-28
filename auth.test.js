@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { request as httpRequest } from "node:http";
 import { saoPauloDay } from "./movement-rules.js";
 const password = "Uma frase segura para teste 2026";
 test("cadastro, aprovação, SQL injection, permissões, exceções e sessões persistentes", async () => {
@@ -42,7 +43,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
   }
   function client() {
     let cookie = "";
-    return async (path, body, extra = {}) => {
+    const action = async (path, body, extra = {}) => {
       const r = await fetch(base + path, {
         method: body === undefined ? "GET" : "POST",
         headers: {
@@ -57,6 +58,8 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
         cookie = r.headers.get("set-cookie").split(";")[0];
       return r;
     };
+    action.cookie = () => cookie;
+    return action;
   }
   const admin = client(),
     anonymous = client(),
@@ -270,6 +273,48 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     );
     detail = await changed.json();
     assert.equal((await staff("/api/me")).status, 401);
+    assert.equal(
+      (await staff("/login", { matricula: "a-002", password })).status,
+      204,
+    );
+    // A request authenticated before logout must not finish a write afterwards.
+    changed = await admin(
+      "/api/admin/users/" + person.id,
+      update(detail, { overrides: { "inventory.write": true } }),
+    );
+    detail = await changed.json();
+    const heldState = await staff("/api/state"),
+      heldRev = Number(heldState.headers.get("x-hsb-revision"));
+    const heldBody = JSON.stringify({
+      ...op,
+      id: crypto.randomUUID(),
+      revision: heldRev,
+    });
+    let heldRequest;
+    const heldResult = new Promise((resolve, reject) => {
+      heldRequest = httpRequest(
+        base + "/api/movements",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-HSB-Request": "1",
+            Cookie: staff.cookie(),
+            "Content-Length": Buffer.byteLength(heldBody),
+          },
+        },
+        (r) => {
+          r.resume();
+          r.on("end", () => resolve(r.statusCode));
+        },
+      );
+      heldRequest.on("error", reject);
+      heldRequest.write(heldBody.slice(0, 1));
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal((await staff("/logout", {})).status, 204);
+    heldRequest.end(heldBody.slice(1));
+    assert.equal(await heldResult, 403);
     assert.equal(
       (await staff("/login", { matricula: "a-002", password })).status,
       204,
