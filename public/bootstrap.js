@@ -1,6 +1,6 @@
 (async () => {
   try {
-    const response = await fetch("/api/state", { cache: "no-store" });
+    const response = await hsbFetch("/api/state", { cache: "no-store" });
     if (response.status === 401) {
       location.replace("/");
       return;

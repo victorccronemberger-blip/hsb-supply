@@ -2456,7 +2456,7 @@ function save(restore = false) {
       const change = restore
         ? { restore: snapshot }
         : { delta: deltaFrom(lastConfirmed, snapshot) };
-      const response = await fetch("/api/state", {
+      const response = await hsbFetch("/api/state", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
         body: JSON.stringify({ revision, ...change }),
@@ -2504,14 +2504,14 @@ async function init() {
       return;
     const currentSerial = serial;
     try {
-      const check = await fetch("/api/revision");
+      const check = await hsbFetch("/api/revision");
       if (check.status === 401) {
         location.replace("/");
         return;
       }
       if (!check.ok) return;
       if ((await check.json()).rev !== revision) {
-        const response = await fetch("/api/state");
+        const response = await hsbFetch("/api/state");
         if (!response.ok) return;
         const fresh = await response.json();
         if (
@@ -2537,7 +2537,7 @@ async function init() {
   $("logout").onclick = async () => {
     if (dirty && !confirm("Ainda há alterações pendentes. Sair desta sessão?"))
       return;
-    await fetch("/logout", {
+    await hsbFetch("/logout", {
       method: "POST",
       headers: { "X-HSB-Request": "1" },
     });

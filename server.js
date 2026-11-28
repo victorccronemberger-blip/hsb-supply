@@ -60,6 +60,22 @@ const app = express();
 app.disable("x-powered-by");
 app.use(compression());
 app.use((req, res, next) => {
+  const origin = req.get("origin");
+  if (origin === "https://cyara.com.br" || origin === "https://www.cyara.com.br") {
+    res.vary("Origin");
+    res.set("Access-Control-Allow-Origin", origin);
+    res.set("Access-Control-Allow-Credentials", "true");
+    res.set("Access-Control-Expose-Headers", "X-HSB-Revision");
+    if (req.method === "OPTIONS") {
+      res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.set("Access-Control-Allow-Headers", "Content-Type, X-HSB-Request");
+      return res.sendStatus(204);
+    }
+  }
+  next();
+});
+
+app.use((req, res, next) => {
   res.set({
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",

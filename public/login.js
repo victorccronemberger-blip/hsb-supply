@@ -6,7 +6,7 @@ form.onsubmit = async (event) => {
   button.disabled = true;
   status.textContent = "Entrando…";
   try {
-    const response = await fetch("/login", {
+    const response = await hsbFetch("/login", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
       body: JSON.stringify({ password: form.elements.password.value }),
