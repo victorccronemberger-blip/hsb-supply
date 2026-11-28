@@ -133,85 +133,6 @@ function physicalLabel(x) {
       ? "Referência do espelho"
       : "Manual / contagem";
 }
-function applyReceiptStock(x, r, at, record = true) {
-  if (!x || !number(r.confirmed) || r.confirmed <= 0) return [false, false];
-  const systemAfter = (x.s ?? 0) + r.confirmed;
-  const physicalAfter = (x.f ?? 0) + r.confirmed;
-  let sOK =
-    systemAfter <= Number.MAX_SAFE_INTEGER &&
-    (!x.sd || r.day > x.sd || (r.day === x.sd && x.source !== "Manual")) &&
-    !(
-      x.s === null &&
-      x.st &&
-      r.day <=
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "America/Sao_Paulo",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date(x.st))
-    );
-  let fOK =
-    physicalAfter <= Number.MAX_SAFE_INTEGER &&
-    (!x.fd || r.day > x.fd || (r.day === x.fd && x.fsource !== "Manual")) &&
-    !(
-      x.f === null &&
-      x.ft &&
-      r.day <=
-        new Intl.DateTimeFormat("en-CA", {
-          timeZone: "America/Sao_Paulo",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date(x.ft))
-    );
-  if (sOK || fOK) {
-    let before = {
-      s: x.s,
-      sd: x.sd,
-      st: x.st,
-      source: x.source,
-      f: x.f,
-      fd: x.fd,
-      ft: x.ft,
-      fsource: x.fsource,
-    };
-    if (sOK) {
-      x.s = systemAfter;
-      x.sd = r.day;
-      x.st = at;
-      x.source = "Espelho";
-    }
-    if (fOK) {
-      x.f = physicalAfter;
-      x.fd = r.day;
-      x.ft = at;
-      x.fsource = "Espelho";
-    }
-    if (record)
-      state.audit.push({
-        at,
-        action: "Carga de espelho",
-        code: x.code,
-        detail: JSON.stringify({
-          antes: before,
-          depois: {
-            s: x.s,
-            sd: x.sd,
-            st: x.st,
-            source: x.source,
-            f: x.f,
-            fd: x.fd,
-            ft: x.ft,
-            fsource: x.fsource,
-          },
-          arquivo: r.file,
-          quantidadeRecebida: r.confirmed,
-        }),
-      });
-  }
-  return [sOK, fOK];
-}
 function derive(x) {
   let weekly = number(x.manual) ? x.manual : number(x.cd30) ? x.cd30 * 7 : null,
     monitored = x.monitor === "Sim" || (x.monitor === "Auto" && weekly > 0),
@@ -337,10 +258,10 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
-const receiptIdentity = r => r.day + "|" + r.code;
+const { receiptIdentity, receiptKey, planReceipts } = window.hsbReceiptRules;
 function activeReceipts() {
   let active = new Map();
-  for (const r of state.receipts) active.set(r.day + "|" + r.code, r);
+  for (const r of state.receipts) active.set(receiptIdentity(r), r);
   return [...active.values()];
 }
 function receiptStatus(r) {
@@ -361,7 +282,7 @@ function dashboard(rows) {
     val = rows.filter((x) => x.validation),
     comp = rows.filter((x) => x.diff !== null),
     ok = comp.filter((x) => x.diff === 0),
-    verified = comp.filter((x) => x.fsource === "Manual"),
+    verified = comp.filter((x) => x.fsource === "Manual" && x.sd === x.fd),
     verifiedOk = verified.filter((x) => x.diff === 0),
     confirmed = rec.filter((r) => number(r.confirmed) && number(r.requested)),
     full = confirmed.filter((r) => r.confirmed >= r.requested),
@@ -445,7 +366,8 @@ function eligibleRows(rows) {
       .filter((x) => x.validation)
       .sort(
         (x, y) =>
-          (y.decisionAge ?? 1e9) - (x.decisionAge ?? 1e9) || x.name.localeCompare(y.name),
+          (y.decisionAge ?? 1e9) - (x.decisionAge ?? 1e9) ||
+          x.name.localeCompare(y.name),
       );
   else a = a.sort((x, y) => x.name.localeCompare(y.name));
   if (filter === "critical") a = a.filter((x) => x.critical);
@@ -598,7 +520,7 @@ function receiptsTable() {
       (printing ? a : a.slice((page - 1) * pageSize, page * pageSize))
         .map(
           (r) =>
-            `<tr><td>${br(r.day)}</td><td class="code">${map.has(r.code) ? `<button class="link" onclick="edit('${esc(r.code)}')">${esc(r.code)}</button>` : esc(r.code)}</td><td class="name">${esc(r.name)}</td><td class="num">${fmt(r.saldo)}</td><td class="num">${fmt(r.requested)}</td><td class="num">${fmt(r.confirmed)}</td><td class="num">${fmt(number(r.confirmed) && number(r.requested) ? r.confirmed - r.requested : null)}</td><td>${esc(r.location)}</td><td>${esc(r.unit || "—")}</td><td>${esc(receiptStatus(r))}</td></tr>`,
+            `<tr><td>${br(r.day)}<br>${esc(r.event || "principal")}</td><td class="code">${map.has(r.code) ? `<button class="link" onclick="edit('${esc(r.code)}')">${esc(r.code)}</button>` : esc(r.code)}</td><td class="name">${esc(r.name)}</td><td class="num">${fmt(r.saldo)}</td><td class="num">${fmt(r.requested)}</td><td class="num">${fmt(r.confirmed)}</td><td class="num">${fmt(number(r.confirmed) && number(r.requested) ? r.confirmed - r.requested : null)}</td><td>${esc(r.location)}</td><td>${esc(r.unit || "—")}</td><td>${esc(receiptStatus(r))}</td></tr>`,
         )
         .join(""),
     ) + pagination(a.length)
@@ -698,6 +620,10 @@ function edit(c) {
   );
   $("editform").onsubmit = (e) => {
     e.preventDefault();
+    if (failed) {
+      toast("Recarregue o estoque antes de editar.");
+      return;
+    }
     let f = new FormData(e.target),
       old = {
         s: x.s,
@@ -741,12 +667,14 @@ function edit(c) {
       x.sd = x.s === null ? null : f.get("sd");
       x.st = stamp();
       x.source = x.s === null ? null : "Manual";
+      x.sCountDay = x.s === null ? day() : f.get("sd");
     }
     if (changedF) {
       x.f = v("f");
       x.fd = x.f === null ? null : f.get("fd");
       x.ft = stamp();
       x.fsource = "Manual";
+      x.fCountDay = x.f === null ? day() : f.get("fd");
     }
     x.manual = v("manual");
     x.monitor = f.get("monitor");
@@ -873,7 +801,9 @@ const asNum = (v) => {
   let n = Number(s.replace(",", "."));
   return number(n) ? n : null;
 };
-async function readManobra(file) {
+async function readManobra(file, event = "principal") {
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test(event))
+    throw Error("Identificador de manobra inválido.");
   if (file.size > 40e6) throw Error("Arquivo maior que 40 MB.");
   let get = await unzip(await file.arrayBuffer()),
     w = xml(await get("xl/workbook.xml")),
@@ -986,22 +916,11 @@ async function readManobra(file) {
     throw Error(
       `Quantidade declarada (${declared}) não confere com linhas (${recs.length}).`,
     );
+  if (event !== "principal") for (const r of recs) r.event = event;
   return { date, recs, unknown, missing, file: file.name };
 }
 function recKey(r) {
-  return JSON.stringify([
-    r.day,
-    r.code,
-    r.saldo,
-    r.requested,
-    r.confirmed,
-    r.name,
-    r.unit,
-    r.location,
-    r.segment,
-    r.ofr,
-    r.index,
-  ]);
+  return receiptKey(r);
 }
 function importView() {
   let p = pending;
@@ -1011,9 +930,9 @@ function importView() {
       "Importar espelho",
       "Carregue o arquivo original da manobra. Macros não serão executadas.",
     ) +
-    `<div class="drop" id="drop"><div style="font-size:36px;color:#147b68">↑</div><h2>Arraste o espelho de recebimento</h2><p>Arquivos .xlsx ou .xlsm · unidade HSB · aba Manobra</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Selecionar arquivo</button><div id="loading" class="muted"></div></div>` +
+    `<div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="principal" maxlength="40" pattern="[A-Za-z0-9_-]+" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador ao revisar uma manobra. Use outro identificador para uma segunda manobra independente do mesmo dia.</p></div><div class="drop" id="drop"><div style="font-size:36px;color:#147b68">↑</div><h2>Arraste o espelho de recebimento</h2><p>Arquivos .xlsx ou .xlsm · unidade HSB · aba Manobra</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Selecionar arquivo</button><div id="loading" class="muted"></div></div>` +
     (p
-      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A quantidade na coluna Confirmação é somada a cada saldo quando a entrada é elegível. Revisões da mesma data e código ficam no histórico. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0"><button class="btn primary" onclick="commitImport()">Confirmar importação</button><button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
+      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A coluna Confirmação representa a entrada recebida. Revisões aplicam apenas a diferença da entrada anterior. Data, código e identificador distinguem cada manobra. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0"><button class="btn primary" onclick="commitImport()">Confirmar importação</button><button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
           ["Código", "Descrição", "Saldo", "Solicitado", "Confirmado"],
           p.recs
             .slice(0, 10)
@@ -1054,17 +973,18 @@ function bindDrop() {
 }
 let loadSeq = 0;
 async function loadFile(f) {
+  const event = $("receipt-event")?.value.trim() || "principal";
   let seq = ++loadSeq;
   pending = null;
   $("loading").textContent = "Lendo arquivo local…";
   try {
-    let p = await readManobra(f),
-      keys = new Set(state.receipts.map(recKey)),
-      dates = new Set(state.receipts.map((r) => r.day + "|" + r.code));
+    let p = await readManobra(f, event),
+      keys = new Set(activeReceipts().map(recKey)),
+      dates = new Set(state.receipts.map((r) => receiptIdentity(r)));
     if (seq !== loadSeq || current !== "import") return;
     p.duplicates = p.recs.filter((r) => keys.has(recKey(r))).length;
     p.conflicts = p.recs.filter(
-      (r) => !keys.has(recKey(r)) && dates.has(r.day + "|" + r.code),
+      (r) => !keys.has(recKey(r)) && dates.has(receiptIdentity(r)),
     ).length;
     pending = p;
     render();
@@ -1078,42 +998,44 @@ async function loadFile(f) {
   }
 }
 function commitImport() {
-  let p = pending;
-  if (!p) return;
-  if (
-    p.conflicts &&
-    !confirm(
-      "Há registros alterados para a mesma data e código. Essas revisões serão registradas apenas no histórico. Continuar?",
-    )
-  )
+  if (failed) {
+    toast("Recarregue o estoque antes de fazer novos lançamentos.");
     return;
-  let keys = new Set(state.receipts.map(recKey)),
-    fresh = p.recs.filter((r) => !keys.has(recKey(r))),
-    prior = new Set(state.receipts.map(receiptIdentity)),
-    at = stamp(),
-    countS = 0,
-    countF = 0;
-  for (let r of fresh) {
-    r.loaded = at;
-    state.receipts.push(r);
-    if (prior.has(receiptIdentity(r))) continue;
-    let [a, b] = applyReceiptStock(map.get(r.code), r, at);
-    countS += Number(a);
-    countF += Number(b);
   }
-  if (fresh.length)
-    state.batches.push({
-      day: p.date,
-      file: p.file,
-      count: fresh.length,
-      loaded: at,
-    });
-  pending = null;
-  save();
-  render();
-  toast(
-    `${fresh.length} registros adicionados; ${countS} saldos sistêmicos e ${countF} físicos atualizados. ${p.duplicates} duplicados ignorados.`,
-  );
+  const p = pending;
+  if (!p) return;
+  try {
+    if (
+      p.conflicts &&
+      !confirm(
+        "Há revisões da mesma data e código. A diferença entre a quantidade anterior e a nova será aplicada quando houver histórico de contribuição. Continuar?",
+      )
+    )
+      return;
+    const at = stamp();
+    const plan = planReceipts(state.items, state.receipts, p.recs, at);
+    for (const [code, item] of plan.changed) Object.assign(map.get(code), item);
+    state.receipts.push(...plan.receipts);
+    state.audit.push(...plan.audit);
+    if (plan.receipts.length)
+      state.batches.push({
+        day: p.date,
+        file: p.file,
+        count: plan.receipts.length,
+        loaded: at,
+      });
+    pending = null;
+    if (plan.receipts.length) save();
+    render();
+    toast(
+      plan.receipts.length +
+        " registros processados. " +
+        (p.recs.length - plan.receipts.length) +
+        " duplicados ignorados. Confira os motivos na auditoria.",
+    );
+  } catch (error) {
+    toast(error.message);
+  }
 }
 function auditView() {
   return (
@@ -1162,6 +1084,10 @@ function settingsView() {
 }
 function applySettings(e) {
   e.preventDefault();
+  if (failed) {
+    toast("Recarregue o estoque antes de salvar parâmetros.");
+    return;
+  }
   let f = new FormData(e.target),
     weeks = Number(f.get("weeks")),
     days = Number(f.get("days"));
@@ -1258,6 +1184,9 @@ function validBackup(v) {
           ["s", "f", "manual"].every((k) => q(x[k])) &&
           dt(x.sd) &&
           dt(x.fd) &&
+          ["sCountDay", "fCountDay"].every(
+            (k) => x[k] === undefined || dt(x[k]),
+          ) &&
           (x.s === null ? x.sd === null : !!x.sd) &&
           (x.f === null ? x.fd === null : !!x.fd) &&
           ts(x.st) &&
@@ -1286,7 +1215,11 @@ function validBackup(v) {
             "file",
           ].every((k) => text(r[k])) &&
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
-          ts(r.loaded),
+          ts(r.loaded) &&
+          (r.event === undefined ||
+            (typeof r.event === "string" &&
+              /^[A-Za-z0-9_-]{1,40}$/.test(r.event))) &&
+          (!r.credited || ["s", "f"].every((k) => q(r.credited[k]))),
       ) &&
       Array.isArray(v.audit) &&
       v.audit.every(
@@ -1570,7 +1503,13 @@ function operationalSheet(name, a) {
     "Timestamp sistêmico BRT",
     "Timestamp físico BRT",
     "Origem físico",
-    ...(validation ? ["Saldo usado na decisão", "Data de referência da decisão", "Idade do saldo usado (dias)"] : []),
+    ...(validation
+      ? [
+          "Saldo usado na decisão",
+          "Data de referência da decisão",
+          "Idade do saldo usado (dias)",
+        ]
+      : []),
     "A solicitar",
     "Excedente",
     "Substitutos oficiais (S/F)",
@@ -1605,6 +1544,7 @@ function receiptsSheet(a) {
     name: "Recebimentos",
     headers: [
       "Data lote",
+      "Manobra",
       "Código",
       "P12",
       "Descrição espelho",
@@ -1623,6 +1563,7 @@ function receiptsSheet(a) {
     ],
     rows: a.map((r) => [
       r.day,
+      r.event || "principal",
       r.code,
       map.get(r.code)?.p12,
       r.name,
@@ -1706,8 +1647,8 @@ function exportAll() {
       ["Divergências", comp.length - ok.length, "Somente com ambos os saldos"],
       [
         "Acuracidade · físico manual",
-        comp.some((x) => x.fsource === "Manual")
-          ? `${((comp.filter((x) => x.fsource === "Manual" && x.diff === 0).length / comp.filter((x) => x.fsource === "Manual").length) * 100).toFixed(1)}%`
+        comp.some((x) => x.fsource === "Manual" && x.sd === x.fd)
+          ? `${((comp.filter((x) => x.fsource === "Manual" && x.sd === x.fd && x.diff === 0).length / comp.filter((x) => x.fsource === "Manual" && x.sd === x.fd).length) * 100).toFixed(1)}%`
           : null,
         "Físico de referência do espelho excluído",
       ],
@@ -1857,9 +1798,9 @@ function batchView() {
     heading(
       "04 / Operação",
       "Lançamento em lote",
-      "Atualize saldos, contagens, consumo e monitoramento por código em uma única operação.",
+      "Registre contagens e saldos finais, consumo e monitoramento por código.",
     ) +
-    `<div class="notice info">Carregue o modelo Excel preenchido ou cole as linhas abaixo. Use exclusivamente o código de material (não P12). Campo vazio mantém o valor anterior; zero é saldo real. Repetir a mesma quantidade registra nova confirmação.</div><div class="panel"><div class="actions"><input class="file" id="batch-upload" type="file" accept=".xlsx" onchange="loadBatchWorkbook(this)"><button class="btn" onclick="document.getElementById('batch-upload').click()">Carregar modelo preenchido</button><button class="btn" onclick="batchTemplate(false)">Modelo Excel vazio</button><button class="btn" onclick="batchTemplate(true)">Modelo com fila de validação</button></div><div class="formgrid"><label>Data de referência<input id="batchdate" type="date" value="${esc(p?.date || day())}" max="${day()}"></label></div><label class="settinglabel" for="batchtext">Cole colunas: Código | Sistêmico | Físico | Consumo semanal | Monitorar</label><textarea id="batchtext" rows="9" placeholder="Código&#9;Sistêmico&#9;Físico&#9;Consumo semanal&#9;Monitorar" oninput="batchPending=null;$('batchpreview').innerHTML=''">${esc(p?.raw || "")}</textarea><div class="actions" style="margin-top:12px"><button class="btn primary" onclick="previewBatch()">Validar lançamento</button><button class="btn" onclick="batchPending=null;render()">Limpar</button></div><p>Use tabulação (cópia do Excel) ou ponto e vírgula. Quantidades com vírgula decimal são aceitas; não use separador de milhar. Monitorar: Sim, Não ou Auto.</p></div><div id="batchpreview">${p ? batchPreview(p) : ""}</div>`
+    `<div class="notice info">Carregue o modelo Excel preenchido ou cole as linhas abaixo. Use exclusivamente o código de material (não P12). Os valores do lote são saldos finais de conferência. Campo vazio mantém o valor anterior; zero registra saldo zerado. Repetir a mesma quantidade registra nova confirmação.</div><div class="panel"><div class="actions"><input class="file" id="batch-upload" type="file" accept=".xlsx" onchange="loadBatchWorkbook(this)"><button class="btn" onclick="document.getElementById('batch-upload').click()">Carregar modelo preenchido</button><button class="btn" onclick="batchTemplate(false)">Modelo Excel vazio</button><button class="btn" onclick="batchTemplate(true)">Modelo com fila de validação</button></div><div class="formgrid"><label>Data de referência<input id="batchdate" type="date" value="${esc(p?.date || day())}" max="${day()}"></label></div><label class="settinglabel" for="batchtext">Cole colunas: Código | Sistêmico | Físico | Consumo semanal | Monitorar</label><textarea id="batchtext" rows="9" placeholder="Código&#9;Sistêmico&#9;Físico&#9;Consumo semanal&#9;Monitorar" oninput="batchPending=null;$('batchpreview').innerHTML=''">${esc(p?.raw || "")}</textarea><div class="actions" style="margin-top:12px"><button class="btn primary" onclick="previewBatch()">Validar lançamento</button><button class="btn" onclick="batchPending=null;render()">Limpar</button></div><p>Use tabulação (cópia do Excel) ou ponto e vírgula. Quantidades com vírgula decimal são aceitas; não use separador de milhar. Monitorar: Sim, Não ou Auto.</p></div><div id="batchpreview">${p ? batchPreview(p) : ""}</div>`
   );
 }
 function batchTemplate(queue) {
@@ -1976,6 +1917,10 @@ function previewBatch() {
   }
 }
 function commitBatch() {
+  if (failed) {
+    toast("Recarregue o estoque antes de fazer novos lançamentos.");
+    return;
+  }
   if (!batchPending) return;
   try {
     let date = $("batchdate").value,
@@ -1999,12 +1944,14 @@ function commitBatch() {
         x.sd = date;
         x.st = at;
         x.source = "Manual";
+        x.sCountDay = date;
       }
       if ("f" in u) {
         x.f = u.f;
         x.fd = date;
         x.ft = at;
         x.fsource = "Manual";
+        x.fCountDay = date;
       }
       if ("manual" in u) x.manual = u.manual;
       if ("monitor" in u) x.monitor = u.monitor;
@@ -2079,18 +2026,9 @@ function emailProjected(p) {
   const reference = getRows();
   if (projection?.file === p && projection.base === reference)
     return projection.rows;
-  let clones = new Map(),
-    prior = new Set(state.receipts.map(receiptIdentity)),
-    at = stamp();
-  for (let r of p.recs) {
-    let x = map.get(r.code);
-    if (!x || prior.has(receiptIdentity(r))) continue;
-    let c = { ...x };
-    applyReceiptStock(c, r, at, false);
-    clones.set(c.code, c);
-  }
-  const rows = reference.map((x) =>
-    clones.has(x.code) ? derive(clones.get(x.code)) : x,
+  const plan = planReceipts(state.items, state.receipts, p.recs, stamp());
+  const rows = reference.map((item) =>
+    plan.changed.has(item.code) ? derive(plan.changed.get(item.code)) : item,
   );
   projection = { file: p, base: reference, rows };
   return rows;
@@ -2098,8 +2036,8 @@ function emailProjected(p) {
 function emailHistory(p) {
   let a = new Map();
   for (let r of state.receipts)
-    if (r.day <= p.date) a.set(r.day + "|" + r.code, r);
-  for (let r of p.recs) a.set(r.day + "|" + r.code, r);
+    if (r.day <= p.date) a.set(receiptIdentity(r), r);
+  for (let r of p.recs) a.set(receiptIdentity(r), r);
   let counts = new Map();
   for (let r of a.values())
     if (emailOFR(r) === "Não atendido" && !emailMismatch(r))
@@ -2107,11 +2045,11 @@ function emailHistory(p) {
   return counts;
 }
 function emailPrepare(p) {
+  const rows = emailProjected(p);
   emailDraft = p;
   emailPriorities = new Map();
   emailSearch = "";
   emailOnly = "selected";
-  let rows = emailProjected(p);
   for (let x of rows)
     if (x.critical)
       emailPriorities.set(x.code, x.stock === 0 ? "urgent" : "critical");
@@ -2119,13 +2057,14 @@ function emailPrepare(p) {
   render();
 }
 async function emailLoad(f) {
+  const event = $("receipt-event")?.value.trim() || "principal";
   if (!f) return;
   let seq = ++emailSeq;
   emailBusy = true;
   emailError = "";
   render();
   try {
-    let p = await readManobra(f);
+    let p = await readManobra(f, event);
     if (seq !== emailSeq || current !== "email") return;
     emailBusy = false;
     emailPrepare(p);
@@ -2378,11 +2317,11 @@ function emailCommit() {
     return;
   let p = structuredClone(emailDraft);
   navigate("import");
-  let keys = new Set(state.receipts.map(recKey)),
-    dates = new Set(state.receipts.map((r) => r.day + "|" + r.code));
+  let keys = new Set(activeReceipts().map(recKey)),
+    dates = new Set(state.receipts.map((r) => receiptIdentity(r)));
   p.duplicates = p.recs.filter((r) => keys.has(recKey(r))).length;
   p.conflicts = p.recs.filter(
-    (r) => !keys.has(recKey(r)) && dates.has(r.day + "|" + r.code),
+    (r) => !keys.has(recKey(r)) && dates.has(receiptIdentity(r)),
   ).length;
   pending = p;
   render();
@@ -2395,7 +2334,7 @@ function emailView() {
       "Preparar e-mail NS",
       "Gere o corpo do e-mail de recebimento conforme o modelo do almoxarifado.",
     ) +
-    `<div class="notice info">O arquivo é processado localmente. A preparação do e-mail não altera estoque, histórico ou tags críticas. Para registrar os saldos, use a opção de aplicar o espelho ao estoque.</div><div class="drop hideprint" id="email-drop"><h2>Importar espelho para o e-mail</h2><p>Arquivo .xlsx ou .xlsm · aba Manobra · HSB</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Selecionar arquivo"}</button>${emailError ? `<p class="redtext">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div>` +
+    `<div class="notice info">O arquivo é processado localmente. A preparação do e-mail não altera estoque, histórico ou tags críticas. Para registrar os saldos, use a opção de aplicar o espelho ao estoque.</div><div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="principal" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></div><div class="drop hideprint" id="email-drop"><h2>Importar espelho para o e-mail</h2><p>Arquivo .xlsx ou .xlsm · aba Manobra · HSB</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Selecionar arquivo"}</button>${emailError ? `<p class="redtext">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div>` +
     (p
       ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label><button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button></div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2>Assunto e prévia do e-mail</h2><div class="toolbar"><input id="email-subject" readonly value="${esc(emailSubject())}" style="max-width:650px"><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')
@@ -2422,6 +2361,8 @@ let queued = Promise.resolve();
 let failed = false;
 let serial = 0;
 const mutable = [
+  "sCountDay",
+  "fCountDay",
   "s",
   "sd",
   "st",
@@ -2499,7 +2440,8 @@ function save(restore = false) {
 }
 function showLastChange(timestamp) {
   const status = $("save-status");
-  if (timestamp) status.dataset.updated = "Última alteração: " + time(timestamp);
+  if (timestamp)
+    status.dataset.updated = "Última alteração: " + time(timestamp);
   else delete status.dataset.updated;
 }
 async function init() {
