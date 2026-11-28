@@ -3,3 +3,4 @@
 Header set Cache-Control "no-cache, max-age=0, must-revalidate"
 </FilesMatch>
 </IfModule>
+AddType application/manifest+json .webmanifest

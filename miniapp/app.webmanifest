@@ -1,0 +1,36 @@
+{
+  "id": "/miniapp/",
+  "name": "Cyara · Gestão de materiais",
+  "short_name": "Cyara",
+  "description": "Almoxarifado, recebimentos e conferência de materiais.",
+  "lang": "pt-BR",
+  "start_url": "/miniapp/#home",
+  "scope": "/miniapp/",
+  "display": "standalone",
+  "background_color": "#f7f9fb",
+  "theme_color": "#f7f9fb",
+  "icons": [
+    {
+      "src": "/miniapp/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/miniapp/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Consultar material",
+      "url": "/miniapp/#materials"
+    },
+    {
+      "name": "Movimentações",
+      "url": "/miniapp/#history"
+    }
+  ]
+}

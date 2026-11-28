@@ -131,7 +131,9 @@ function physicalLabel(x) {
     ? "Sem registro"
     : x.fsource === "Espelho"
       ? "Referência do espelho"
-      : "Manual / contagem";
+      : x.fsource === "Movimento"
+        ? "Movimentação registrada"
+        : "Manual / contagem";
 }
 function derive(x) {
   let weekly = number(x.manual) ? x.manual : number(x.cd30) ? x.cd30 * 7 : null,
@@ -1192,9 +1194,9 @@ function validBackup(v) {
           (x.f === null ? x.fd === null : !!x.fd) &&
           ts(x.st) &&
           ts(x.ft) &&
-          [null, "Manual", "Espelho"].includes(x.source) &&
+          [null, "Manual", "Espelho", "Movimento"].includes(x.source) &&
           (!Object.hasOwn(x, "fsource") ||
-            ([null, "Manual", "Espelho"].includes(x.fsource) &&
+            ([null, "Manual", "Espelho", "Movimento"].includes(x.fsource) &&
               (x.fsource !== "Espelho" || number(x.f)))) &&
           ["Auto", "Sim", "Não"].includes(x.monitor)
         );
@@ -2421,6 +2423,11 @@ function save(restore = false) {
         );
       const committed = await response.json();
       revision = committed.revision;
+      if (window.parent !== window)
+        window.parent.postMessage(
+          { type: "cyara:state-saved", updatedAt: committed.updatedAt },
+          location.origin,
+        );
       showLastChange(committed.updatedAt);
       lastConfirmed = snapshot;
       if (ticket === serial) {
@@ -2452,6 +2459,33 @@ async function init() {
   render();
   $("save-status").textContent = "Sincronizado";
   showLastChange(window.hsbBoot.updatedAt);
+  const params = new URLSearchParams(location.search);
+  const requested = params.get("view");
+  if (requested) navigate(requested === "reports" ? "dashboard" : requested);
+  if (params.get("embed") === "1" && window.parent !== window) {
+    document.body.classList.add("mini-embedded");
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/assets/mini-integration.css";
+    document.head.append(link);
+    let frame;
+    const report = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() =>
+        window.parent.postMessage(
+          {
+            type: "cyara:module-height",
+            height: Math.ceil(
+              document.querySelector(".main").getBoundingClientRect().height,
+            ),
+          },
+          location.origin,
+        ),
+      );
+    };
+    new ResizeObserver(report).observe(document.querySelector(".main"));
+    report();
+  }
   async function refresh() {
     if (
       document.hidden ||
