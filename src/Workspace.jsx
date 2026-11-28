@@ -31,6 +31,8 @@ import {
   NotebookPen,
 } from "lucide-react";
 import "./workspace.css";
+import VisualDashboard, { SupplyGlyph } from "./VisualDashboard.jsx";
+import { MotionConfig } from "motion/react";
 
 const initial = [
   {
@@ -145,7 +147,7 @@ function App() {
   const [items, setItems] = useState(initial),
     [selected, setSelected] = useState(initial[0].id),
     [mobileDetail, setMobileDetail] = useState(false),
-    [inspector, setInspector] = useState(true),
+    [inspector, setInspector] = useState(false),
     [view, setView] = useState("Operação"),
     [filter, setFilter] = useState("Todos"),
     [search, setSearch] = useState(""),
@@ -473,7 +475,29 @@ function App() {
               </button>
             </div>
           )}
-          {view === "Histórico" || view === "Recebimentos" ? (
+          {view === "Operação" ? (
+            <VisualDashboard
+              items={items}
+              activity={activity}
+              onNavigate={(name, status = "Todos", id) => {
+                setView(name);
+                setFilter(status);
+                setSearch("");
+                if (id) {
+                  setSelected(id);
+                  setInspector(true);
+                  setMobileDetail(narrow);
+                }
+              }}
+              onEntry={() => openEditor("Entrada")}
+              onCount={() => openEditor("Contagem")}
+              onSearch={() => {
+                setFilter("Todos");
+                setSearch("");
+                setCommand(true);
+              }}
+            />
+          ) : view === "Histórico" || view === "Recebimentos" ? (
             <section className="history-view">
               <div className="section-title">
                 <h2>
@@ -656,7 +680,7 @@ function App() {
             <span>28 de novembro de 2026</span>
           </footer>
         </div>
-        {inspector && (
+        {inspector && view !== "Operação" && (
           <aside className="inspector desktop-inspector">{inspect}</aside>
         )}
       </div>
@@ -846,4 +870,8 @@ function Activity({ rows }) {
     </div>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(
+  <MotionConfig reducedMotion="user">
+    <App />
+  </MotionConfig>,
+);
