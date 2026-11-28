@@ -1,0 +1,129 @@
+import { readFileSync } from "node:fs";
+const seed = JSON.parse(
+  readFileSync(new URL("./private/initial.json", import.meta.url)),
+);
+const number = Number.isFinite;
+const zoned = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Sao_Paulo",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+let lastSecond = -1,
+  cachedDate;
+function todayInSP() {
+  const sec = Math.floor(Date.now() / 1000);
+  if (sec !== lastSecond) {
+    lastSecond = sec;
+    cachedDate = zoned.format(new Date());
+  }
+  return cachedDate;
+}
+const day = todayInSP;
+function validDay(d) {
+  return (
+    typeof d === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+    Number.isFinite(Date.parse(d)) &&
+    new Date(Date.parse(d)).toISOString().slice(0, 10) === d &&
+    d <= day()
+  );
+}
+export function validBackup(v) {
+  try {
+    const q = (n) =>
+        n === null || (number(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER),
+      text = (n) => typeof n === "string",
+      ts = (n) => n === null || (text(n) && Number.isFinite(Date.parse(n))),
+      dt = (n) => n === null || validDay(n),
+      immutable = [
+        "p12",
+        "name",
+        "segment",
+        "group",
+        "family",
+        "subs",
+        "extra",
+        "members",
+        "cd30",
+        "hist",
+        "factor",
+      ],
+      orig = new Map(seed.items.map((x) => [x.code, x]));
+    return (
+      v?.version === 1 &&
+      Array.isArray(v.items) &&
+      v.items.length === orig.size &&
+      new Set(v.items.map((x) => x.code)).size === orig.size &&
+      v.items.every((x) => {
+        let a = orig.get(x.code);
+        return (
+          a &&
+          immutable.every(
+            (k) => JSON.stringify(x[k]) === JSON.stringify(a[k]),
+          ) &&
+          ["s", "f", "manual"].every((k) => q(x[k])) &&
+          dt(x.sd) &&
+          dt(x.fd) &&
+          (x.s === null ? x.sd === null : !!x.sd) &&
+          (x.f === null ? x.fd === null : !!x.fd) &&
+          ts(x.st) &&
+          ts(x.ft) &&
+          [null, "Manual", "Espelho"].includes(x.source) &&
+          (!Object.hasOwn(x, "fsource") ||
+            ([null, "Manual", "Espelho"].includes(x.fsource) &&
+              (x.fsource !== "Espelho" || number(x.f)))) &&
+          ["Auto", "Sim", "Não"].includes(x.monitor)
+        );
+      }) &&
+      Array.isArray(v.receipts) &&
+      v.receipts.every(
+        (r) =>
+          r &&
+          validDay(r.day) &&
+          /^\d+$/.test(r.code) &&
+          [
+            "code",
+            "name",
+            "segment",
+            "location",
+            "unit",
+            "ofr",
+            "index",
+            "file",
+          ].every((k) => text(r[k])) &&
+          ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
+          ts(r.loaded),
+      ) &&
+      Array.isArray(v.audit) &&
+      v.audit.every(
+        (a) =>
+          a &&
+          ts(a.at) &&
+          a.at !== null &&
+          ["action", "code", "detail"].every((k) => text(a[k])),
+      ) &&
+      Array.isArray(v.batches) &&
+      v.batches.every(
+        (b) =>
+          b &&
+          validDay(b.day) &&
+          text(b.file) &&
+          Number.isInteger(b.count) &&
+          b.count > 0 &&
+          ts(b.loaded),
+      ) &&
+      v.settings &&
+      number(v.settings.weeks) &&
+      v.settings.weeks >= 0.1 &&
+      v.settings.weeks <= 52 &&
+      Number.isInteger(v.settings.days) &&
+      v.settings.days >= 1 &&
+      v.settings.days <= 365 &&
+      ["recent", "system", "physical"].includes(v.settings.base) &&
+      typeof v.settings.confirmed === "boolean"
+    );
+  } catch {
+    return false;
+  }
+}

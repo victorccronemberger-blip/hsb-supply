@@ -1,0 +1,19 @@
+{
+  "name": "hsb-supply",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "build": "node --check server.js"
+  },
+  "dependencies": {
+    "@zxing/browser": "^0.2.1",
+    "compression": "^1.8.1",
+    "express": "^5.1.0"
+  }
+}
