@@ -1,0 +1,109 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { planReceipts } from "./public/receipt-rules.js";
+
+const at = "2026-11-28T12:00:00.000Z";
+const item = () => ({
+  code: "31",
+  s: 100,
+  f: 80,
+  sd: "2026-11-23",
+  fd: "2026-11-23",
+  source: "Espelho",
+  fsource: "Espelho",
+});
+const receipt = (confirmed, day = "2026-11-26") => ({
+  code: "31",
+  day,
+  confirmed,
+  saldo: 999,
+  file: "fixture.xlsx",
+  name: "Material",
+  requested: 100,
+});
+test("duas manobras no mesmo dia são entradas independentes", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(50)]);
+  apply(state, [{ ...receipt(20), event: "segunda" }]);
+  assert.equal(state.items[0].s, 170);
+  apply(state, [{ ...receipt(20), event: "segunda" }]);
+  assert.equal(state.items[0].s, 170);
+  apply(state, [{ ...receipt(30), event: "segunda" }]);
+  assert.equal(state.items[0].s, 180);
+});
+function apply(state, rows) {
+  const plan = planReceipts(state.items, state.receipts, rows, at);
+  state.items = state.items.map((x) => plan.changed.get(x.code) || x);
+  state.receipts.push(...plan.receipts);
+  return plan;
+}
+test("recebimento soma e mantém a divergência física", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(50)]);
+  assert.equal(state.items[0].s, 150);
+  assert.equal(state.items[0].f, 130);
+  assert.equal(state.items[0].st, at);
+});
+test("reimportação, revisão, revisão parcial para zero e reversão", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(50)]);
+  assert.equal(apply(state, [receipt(50)]).receipts.length, 0);
+  apply(state, [receipt(60)]);
+  assert.equal(state.items[0].s, 160);
+  apply(state, [receipt(0)]);
+  assert.equal(state.items[0].s, 100);
+  apply(state, [receipt(50)]);
+  assert.equal(state.items[0].s, 150);
+});
+test("arquivo antigo inédito soma sem recuar a referência", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(50, "2026-11-27")]);
+  apply(state, [receipt(20, "2026-11-25")]);
+  assert.equal(state.items[0].s, 170);
+  assert.equal(state.items[0].sd, "2026-11-27");
+});
+test("contagem posterior protege só o campo contado inclusive após novas entradas", () => {
+  const x = { ...item(), f: 90, fd: "2026-11-26", fsource: "Manual" };
+  const state = { items: [x], receipts: [] };
+  apply(state, [receipt(50, "2026-11-27")]);
+  assert.equal(state.items[0].f, 140);
+  apply(state, [receipt(20, "2026-11-25")]);
+  assert.equal(state.items[0].f, 140);
+  assert.equal(state.items[0].s, 170);
+  assert.equal(state.items[0].fCountDay, "2026-11-26");
+});
+test("zero registra evento e confirmação ausente rejeita", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(0)]);
+  assert.equal(state.items[0].st, undefined);
+  assert.throws(() => apply(state, [receipt(null, "2026-11-27")]));
+});
+test("falha na segunda linha deixa o lote inteiro intacto", () => {
+  const state = {
+    items: [item(), { ...item(), code: "32", s: Number.MAX_SAFE_INTEGER }],
+    receipts: [],
+  };
+  const original = structuredClone(state);
+  assert.throws(() =>
+    apply(state, [receipt(50), { ...receipt(1), code: "32" }]),
+  );
+  assert.deepEqual(state, original);
+});
+test("revisão que produziria saldo negativo rejeita sem perda de dados", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [receipt(50)]);
+  state.items[0].s = 5;
+  const before = structuredClone(state);
+  assert.throws(() => apply(state, [receipt(0)]));
+  assert.deepEqual(state, before);
+});
+test("revisão histórica sem contribuição conhecida exige conferência", () => {
+  assert.throws(() => planReceipts([item()], [receipt(50)], [receipt(60)], at));
+});
+test("código desconhecido conserva recebimento e duplicado no arquivo rejeita", () => {
+  const state = { items: [item()], receipts: [] };
+  apply(state, [{ ...receipt(50), code: "999" }]);
+  assert.equal(state.items[0].s, 100);
+  assert.equal(state.receipts.length, 1);
+  assert.throws(() => apply(state, [receipt(20), receipt(30)]));
+});

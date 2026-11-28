@@ -15,4 +15,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm test
       - run: node --check public/app.js && node --check public/camera.js

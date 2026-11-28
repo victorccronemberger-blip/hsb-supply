@@ -1,0 +1,119 @@
+export const receiptIdentity = (r) =>
+  r.day + "|" + r.code + "|" + (r.event || "principal");
+export const receiptKey = (r) =>
+  JSON.stringify([
+    r.event || "principal",
+    r.day,
+    r.code,
+    r.saldo,
+    r.requested,
+    r.confirmed,
+    r.name,
+    r.unit,
+    r.location,
+    r.segment,
+    r.ofr,
+    r.index,
+  ]);
+
+// A receipt is a movement. An inventory count is an absolute balance as of its date.
+export function planReceipts(items, history, incoming, at) {
+  const originals = new Map(items.map((item) => [item.code, item]));
+  const latest = new Map(history.map((row) => [receiptIdentity(row), row]));
+  const changed = new Map(),
+    receipts = [],
+    audit = [];
+  const seen = new Set();
+  for (const row of incoming) {
+    const id = receiptIdentity(row);
+    if (seen.has(id)) throw Error("Código repetido na carga: " + row.code);
+    seen.add(id);
+    const previous = latest.get(id);
+    if (previous && receiptKey(previous) === receiptKey(row)) continue;
+    if (!Number.isFinite(row.confirmed) || row.confirmed < 0)
+      throw Error("Confirmação ausente ou inválida: " + row.code);
+    if (previous && !previous.credited && previous.confirmed !== row.confirmed)
+      throw Error(
+        "A revisão de " +
+          row.code +
+          " altera uma carga anterior ao controle de movimentos. Confira os saldos e registre o ajuste manual antes de continuar.",
+      );
+    const original = changed.get(row.code) || originals.get(row.code);
+    const receipt = { ...row, loaded: at, credited: { s: null, f: null } };
+    if (original) {
+      const item = { ...original };
+      const before = { s: item.s, f: item.f, sd: item.sd, fd: item.fd };
+      const reasons = [];
+      for (const [field, dateField, timeField, sourceField] of [
+        ["s", "sd", "st", "source"],
+        ["f", "fd", "ft", "fsource"],
+      ]) {
+        // Counts and explicit clears supersede movements on or before their reference date.
+        const countField = field + "CountDay";
+        const countDay =
+          item[countField] ||
+          (item[sourceField] === "Manual" ? item[dateField] : null);
+        if (countDay) item[countField] = countDay;
+        const clearDay =
+          item[field] === null && item[timeField]
+            ? new Intl.DateTimeFormat("en-CA", {
+                timeZone: "America/Sao_Paulo",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+              }).format(new Date(item[timeField]))
+            : null;
+        if (
+          (countDay && row.day <= countDay) ||
+          (clearDay && row.day <= clearDay)
+        ) {
+          reasons.push(field + ": contagem/limpeza posterior");
+          continue;
+        }
+        if (previous && previous.credited?.[field] == null) {
+          reasons.push(field + ": carga histórica sem contribuição calculável");
+          continue;
+        }
+        const oldContribution = previous ? previous.credited[field] : 0;
+        const difference = row.confirmed - oldContribution;
+        receipt.credited[field] = row.confirmed;
+        if (!difference) continue;
+        const value = (item[field] ?? 0) + difference;
+        if (
+          !Number.isFinite(value) ||
+          value < 0 ||
+          value > Number.MAX_SAFE_INTEGER
+        )
+          throw Error(
+            "Movimento resulta em saldo inválido no material " +
+              row.code +
+              ". Confira a revisão e o saldo.",
+          );
+        item[field] = value;
+        item[dateField] =
+          item[dateField] && item[dateField] > row.day
+            ? item[dateField]
+            : row.day;
+        item[timeField] = at;
+        item[sourceField] = "Espelho";
+      }
+      changed.set(item.code, item);
+      audit.push({
+        at,
+        action: previous ? "Revisão de recebimento" : "Entrada de recebimento",
+        code: row.code,
+        detail: JSON.stringify({
+          antes: before,
+          depois: { s: item.s, f: item.f, sd: item.sd, fd: item.fd },
+          recebido: row.confirmed,
+          aplicado: receipt.credited,
+          motivos: reasons,
+          arquivo: row.file,
+        }),
+      });
+    }
+    receipts.push(receipt);
+    latest.set(id, receipt);
+  }
+  return { changed, receipts, audit };
+}

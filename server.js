@@ -7,6 +7,7 @@ import { randomBytes, timingSafeEqual, scrypt } from "node:crypto";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
+import { planReceipts } from "./public/receipt-rules.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // On Hostinger, releases rotate under hbuilds. Keep the database outside all releases and public_html.
@@ -20,19 +21,33 @@ const db = new DatabaseSync(join(dataDir, "supply.sqlite"));
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS inventory (id INTEGER PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);`);
+db.exec(
+  "CREATE TABLE IF NOT EXISTS restore_backups (revision INTEGER PRIMARY KEY, saved_at TEXT NOT NULL, body TEXT NOT NULL)",
+);
 const initial = readFileSync(join(root, "private/initial.json"), "utf8");
 db.exec("BEGIN IMMEDIATE");
 try {
-  if (!db.prepare("PRAGMA table_info(inventory)").all().some(column => column.name === "updated_at"))
+  if (
+    !db
+      .prepare("PRAGMA table_info(inventory)")
+      .all()
+      .some((column) => column.name === "updated_at")
+  )
     db.exec("ALTER TABLE inventory ADD COLUMN updated_at TEXT");
-  db.prepare("INSERT OR IGNORE INTO inventory (id,rev,body) VALUES (1,1,?)").run(initial);
+  db.prepare(
+    "INSERT OR IGNORE INTO inventory (id,rev,body) VALUES (1,1,?)",
+  ).run(initial);
   db.exec("COMMIT");
 } catch (error) {
   db.exec("ROLLBACK");
   throw error;
 }
-const one = db.prepare("SELECT rev,body,updated_at AS updatedAt FROM inventory WHERE id=1");
-const revisionInfo = db.prepare("SELECT rev,updated_at AS updatedAt FROM inventory WHERE id=1");
+const one = db.prepare(
+  "SELECT rev,body,updated_at AS updatedAt FROM inventory WHERE id=1",
+);
+const revisionInfo = db.prepare(
+  "SELECT rev,updated_at AS updatedAt FROM inventory WHERE id=1",
+);
 const update = db.prepare(
   "UPDATE inventory SET rev=rev+1,body=?,updated_at=? WHERE id=1 AND rev=?",
 );
@@ -47,21 +62,95 @@ const fields = new Set([
   "fsource",
   "manual",
   "monitor",
+  "sCountDay",
+  "fCountDay",
 ]);
 const appendKeys = ["receipts", "audit", "batches"];
 function applyChanges(state, delta) {
-  if (!delta || !Array.isArray(delta.items))
+  if (!delta || !Array.isArray(delta.items) || !Array.isArray(delta.receipts))
     throw Error("Lançamento incompleto.");
+  const at = new Date().toISOString();
   const byCode = new Map(state.items.map((item) => [item.code, item]));
+  const plan = planReceipts(state.items, state.receipts, delta.receipts, at);
+  if (plan.receipts.length !== delta.receipts.length)
+    throw Error("Recebimento já importado.");
+  const seen = new Set();
   for (const { code, values } of delta.items) {
     const item = byCode.get(code);
-    if (!item || !values || Object.keys(values).some((key) => !fields.has(key)))
+    if (
+      !item ||
+      !values ||
+      seen.has(code) ||
+      Object.keys(values).some((key) => !fields.has(key))
+    )
       throw Error("Material inválido.");
+    seen.add(code);
+    const receiptItem = plan.changed.get(code);
+    if (receiptItem) {
+      for (const key of [
+        "s",
+        "f",
+        "sd",
+        "fd",
+        "source",
+        "fsource",
+        "sCountDay",
+        "fCountDay",
+      ])
+        if (key in values && values[key] !== receiptItem[key])
+          throw Error("Cálculo da entrada incompatível.");
+      continue;
+    }
+    for (const [field, dateField, timeField, sourceField] of [
+      ["s", "sd", "st", "source"],
+      ["f", "fd", "ft", "fsource"],
+    ]) {
+      if (
+        ![field, dateField, timeField, sourceField, field + "CountDay"].some(
+          (key) => key in values,
+        )
+      )
+        continue;
+      const value = field in values ? values[field] : item[field];
+      const date = dateField in values ? values[dateField] : item[dateField];
+      if (
+        value !== null &&
+        (!date || (item[dateField] && date < item[dateField]))
+      )
+        throw Error("Contagem anterior à referência atual.");
+      values[field + "CountDay"] =
+        value === null
+          ? new Intl.DateTimeFormat("en-CA", {
+              timeZone: "America/Sao_Paulo",
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+            }).format(new Date())
+          : date;
+      values[timeField] = at;
+      values[sourceField] = value === null && field === "s" ? null : "Manual";
+    }
     Object.assign(item, values);
   }
+  for (const [code, item] of plan.changed)
+    Object.assign(byCode.get(code), item);
   for (const key of appendKeys) {
     if (!Array.isArray(delta[key])) throw Error("Histórico inválido.");
-    state[key] = state[key].concat(delta[key]);
+    if (key === "receipts") state.receipts.push(...plan.receipts);
+    else if (key === "audit")
+      state.audit.push(
+        ...delta.audit
+          .filter(
+            (event) =>
+              !["Entrada de recebimento", "Revisão de recebimento"].includes(
+                event.action,
+              ),
+          )
+          .map((event) => ({ ...event, at })),
+        ...plan.audit,
+      );
+    else
+      state[key].push(...delta[key].map((batch) => ({ ...batch, loaded: at })));
   }
   if (delta.settings) state.settings = delta.settings;
   return state;
@@ -71,11 +160,17 @@ app.disable("x-powered-by");
 app.use(compression());
 app.use((req, res, next) => {
   const origin = req.get("origin");
-  if (origin === "https://cyara.com.br" || origin === "https://www.cyara.com.br") {
+  if (
+    origin === "https://cyara.com.br" ||
+    origin === "https://www.cyara.com.br"
+  ) {
     res.vary("Origin");
     res.set("Access-Control-Allow-Origin", origin);
     res.set("Access-Control-Allow-Credentials", "true");
-    res.set("Access-Control-Expose-Headers", "X-HSB-Revision, X-HSB-Updated-At");
+    res.set(
+      "Access-Control-Expose-Headers",
+      "X-HSB-Revision, X-HSB-Updated-At",
+    );
     if (req.method === "OPTIONS") {
       res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.set("Access-Control-Allow-Headers", "Content-Type, X-HSB-Request");
@@ -180,9 +275,7 @@ app.get("/api/state", (_, res) => {
   if (updatedAt !== null) res.set("X-HSB-Updated-At", updatedAt);
   res.set("X-HSB-Revision", String(rev)).type("json").send(body);
 });
-app.get("/api/revision", (_, res) =>
-  res.json(revisionInfo.get()),
-);
+app.get("/api/revision", (_, res) => res.json(revisionInfo.get()));
 app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   const { revision, delta, restore } = req.body || {};
   const current = one.get();
@@ -195,8 +288,23 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
     return res.sendStatus(422);
   }
   const updatedAt = new Date().toISOString();
-  if (!update.run(JSON.stringify(state), updatedAt, revision).changes)
-    return res.sendStatus(409);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (restore)
+      db.prepare("INSERT OR IGNORE INTO restore_backups VALUES (?,?,?)").run(
+        revision,
+        updatedAt,
+        current.body,
+      );
+    if (!update.run(JSON.stringify(state), updatedAt, revision).changes) {
+      db.exec("ROLLBACK");
+      return res.sendStatus(409);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   res.json({ revision: revision + 1, updatedAt });
 });
 app.use((err, req, res, next) => res.sendStatus(err.status || 500));

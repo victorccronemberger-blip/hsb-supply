@@ -65,6 +65,9 @@ export function validBackup(v) {
           ["s", "f", "manual"].every((k) => q(x[k])) &&
           dt(x.sd) &&
           dt(x.fd) &&
+          ["sCountDay", "fCountDay"].every(
+            (k) => x[k] === undefined || dt(x[k]),
+          ) &&
           (x.s === null ? x.sd === null : !!x.sd) &&
           (x.f === null ? x.fd === null : !!x.fd) &&
           ts(x.st) &&
@@ -93,7 +96,11 @@ export function validBackup(v) {
             "file",
           ].every((k) => text(r[k])) &&
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
-          ts(r.loaded),
+          ts(r.loaded) &&
+          (r.event === undefined ||
+            (typeof r.event === "string" &&
+              /^[A-Za-z0-9_-]{1,40}$/.test(r.event))) &&
+          (!r.credited || ["s", "f"].every((k) => q(r.credited[k]))),
       ) &&
       Array.isArray(v.audit) &&
       v.audit.every(

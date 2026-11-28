@@ -21,3 +21,14 @@ O indicador **Sincronizado** sinaliza a confirmação do servidor. Se dois apare
 ## Conferência da publicação
 
 Confirme o login HTTPS, a quantidade de materiais, a abertura do espelho pelo seletor de arquivos do aparelho e a cópia do formulário para o Outlook. Verifique em um segundo aparelho os lançamentos autorizados. Uma sessão anônima deve receber HTTP 401 em `/api/state`. O endpoint público `/health` informa apenas a disponibilidade do serviço.
+
+
+## Regras de movimentação e conferência
+
+A coluna Confirmação do espelho representa a entrada efetivamente recebida. Uma entrada de 50 sobre saldos 100/80 resulta em 150/130. O saldo sistêmico e o físico mantêm suas próprias datas. Um arquivo antigo ainda inédito pode acrescentar uma entrada enquanto preserva a data mais recente. Contagens absolutas posteriores à entrada têm precedência no campo contado.
+
+A importação calcula toda a carga antes de aplicá-la. O backend repete o cálculo a partir dos registros armazenados e rejeita saldos incompatíveis. Reimportar a versão atual conserva o estado. Uma revisão aplica a diferença entre as quantidades confirmadas, incluindo correções para zero. Informe o identificador da manobra antes de selecionar o arquivo. Use principal para a primeira manobra e um identificador diferente para outra entrada independente do mesmo dia. Uma revisão deve repetir o identificador da manobra original. O histórico e o XLSX exibem esse identificador.
+
+A base histórica anterior ao controle de contribuição conserva os saldos existentes. Revisões que alterem as quantidades dessa base exigem conferência e ajuste manual. O sistema sinaliza esse caso para evitar estimar quanto de cada movimento histórico permanece no saldo. O lançamento em lote e a edição individual registram saldos finais de contagem.
+
+A validação preventiva observa a idade do saldo escolhido na configuração de decisão. Acuracidade usa comparações de saldos da mesma data com físico de contagem independente. Entradas posteriores atualizam a origem do físico para movimento. Antes de restaurar um JSON, o servidor conserva o estado anterior na tabela privada restore_backups do banco.
