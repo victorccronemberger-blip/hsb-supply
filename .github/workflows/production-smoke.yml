@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2f746de
+          ref: 30daed5
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -31,7 +31,7 @@ jobs:
                   with request('/health') as res:
                       assert json.load(res)['rulesVersion']==2
                   for name in ['app.js','bootstrap.js','receipt-rules.js']:
-                      with urllib.request.urlopen('https://cyara.com.br/assets/'+name+'?release=87ea452',timeout=15) as res:
+                      with urllib.request.urlopen('https://cyara.com.br/assets/'+name+'?release=d017005',timeout=15) as res:
                           assert hashlib.sha256(res.read()).digest()==hashlib.sha256(Path('public',name).read_bytes()).digest(),name
                   break
               except Exception:
