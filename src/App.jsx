@@ -27,9 +27,9 @@ import {
 import "./style.css";
 
 const themes = {
-  amora: { name: "Amora", color: "#751c43" },
+  safira: { name: "Safira", color: "#244eac" },
   mineral: { name: "Azul mineral", color: "#24576e" },
-  neutral: { name: "Monocromático", color: "#303735" },
+  neutral: { name: "Grafite", color: "#303735" },
 };
 const source = [
   {
@@ -563,7 +563,7 @@ function Movement() {
   );
 }
 function App() {
-  const [theme, setTheme] = useState("amora"),
+  const [theme, setTheme] = useState("mineral"),
     [mode, setMode] = useState("Produto");
   return (
     <div data-theme={theme} className="design-root">
