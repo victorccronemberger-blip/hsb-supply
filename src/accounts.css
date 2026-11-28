@@ -1,0 +1,508 @@
+.account-login {
+  gap: 32px;
+  justify-content: flex-start;
+  padding-block: max(40px, env(safe-area-inset-top))
+    max(32px, env(safe-area-inset-bottom));
+  background:
+    radial-gradient(ellipse at 80% 0, #e8f0fb88, transparent 45%), #f7f9fb;
+  min-height: 100dvh;
+}
+.account-access {
+  width: min(420px, 100%);
+  text-align: left;
+}
+.account-access.registration {
+  width: min(560px, 100%);
+}
+.account-intro {
+  margin-bottom: 28px;
+}
+.account-shield {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  background: #e5eefb;
+  border: 1px solid #d0dff3;
+  border-radius: 16px;
+  color: #315f9e;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 8px 20px #2a4b7210;
+  margin-bottom: 20px;
+}
+.account-intro h1 {
+  font-size: 27px;
+  line-height: 1.2;
+  font-weight: 580;
+  letter-spacing: -0.8px;
+}
+.account-intro p {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #576d84;
+  margin-top: 12px;
+}
+.mini-login .account-form {
+  width: 100%;
+}
+.account-field {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+}
+.account-field small {
+  color: #566c81;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.account-field input[aria-invalid="true"],
+.account-field select[aria-invalid="true"] {
+  border-color: #a37528;
+  background: #fffaf0;
+}
+.account-name-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.password-control {
+  display: flex;
+  align-items: center;
+  border: 1px solid #ced9e5;
+  border-radius: 10px;
+  background: #fff;
+  overflow: hidden;
+  min-width: 0;
+}
+.live-form .password-control input {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  min-width: 0;
+  flex: 1;
+  width: 0;
+}
+.password-control .icon-button {
+  flex: none;
+  background: transparent;
+  border: 0;
+  margin: 0 4px;
+}
+.password-control:focus-within {
+  outline: 2px solid #315f9e;
+  outline-offset: 2px;
+}
+.password-control input:focus {
+  outline: 0;
+}
+.account-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  min-height: 48px;
+  padding: 10px 0;
+  color: #315f9e;
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 12px auto 0;
+}
+.field-error {
+  color: #78541a !important;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.account-success {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #edf6f2;
+  border: 1px solid #cee4d9;
+  border-radius: 12px;
+  color: #285e4b;
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 14px 16px;
+  margin-bottom: 20px;
+}
+.account-success svg {
+  margin-top: 2px;
+}
+.account-profile {
+  max-width: 600px;
+}
+.profile-monogram,
+.staff-initials {
+  display: grid;
+  place-items: center;
+  background: #e9f0fa;
+  color: #345c91;
+  flex: none;
+}
+.profile-monogram {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  font-size: 23px;
+  margin-bottom: 20px;
+}
+.account-profile > h2 {
+  font-weight: 570;
+  font-size: 26px;
+}
+.account-profile > p {
+  color: #5b7085;
+  font-size: 13px;
+  line-height: 1.7;
+  margin: 10px 0;
+}
+.account-profile > .live-form {
+  margin-top: 32px;
+}
+.admin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  background: #e9eff9;
+  color: #365a90;
+  padding: 7px 10px;
+  border-radius: 7px;
+  margin: 4px 0 12px;
+}
+.admin-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 4px;
+  background: #edf2f8;
+  border-radius: 12px;
+  margin-bottom: 24px;
+  width: fit-content;
+  max-width: 100%;
+}
+.admin-tabs > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  padding: 10px 16px;
+  min-height: 46px;
+  font-size: 13px;
+  color: #576f86;
+}
+.admin-tabs > button[aria-selected="true"] {
+  background: #fff;
+  color: #315c96;
+  box-shadow: 0 2px 6px #345e8c14;
+}
+.admin-tools {
+  display: grid;
+  grid-template-columns: 1fr 230px;
+  gap: 12px;
+}
+.admin-tools > select,
+.permission-row select {
+  font: inherit;
+  font-size: 14px;
+  min-height: 50px;
+  padding: 10px;
+  border: 1px solid #d4dfec;
+  border-radius: 10px;
+  background: white;
+  color: #334e6d;
+  max-width: 100%;
+}
+.admin-user-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.admin-user-list > button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e2e9f2;
+  border-radius: 14px;
+  padding: 18px;
+}
+.staff-initials {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+.admin-user-list > button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.admin-user-list b {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.admin-user-list small {
+  display: block;
+  color: #62748b;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 5px;
+}
+.staff-state {
+  display: inline-block;
+  font-size: 11px;
+  font-style: normal;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: #edf2f8;
+  color: #536c86;
+  margin-top: 10px;
+}
+.staff-state.pending {
+  background: #faf1da;
+  color: #7c5b1c;
+}
+.staff-state.active {
+  background: #e8f4ef;
+  color: #306d59;
+}
+.admin-empty,
+.access-empty {
+  padding: 48px 20px;
+  text-align: center;
+  color: #5f7489;
+}
+.admin-empty > svg,
+.access-empty > svg {
+  color: #718fb5;
+  margin-bottom: 20px;
+}
+.admin-empty h3,
+.access-empty h1 {
+  color: #2a4563;
+  font-weight: 550;
+  font-size: 22px;
+}
+.admin-empty p,
+.access-empty p {
+  font-size: 14px;
+  line-height: 1.8;
+  margin: 14px auto 24px;
+  max-width: 450px;
+}
+.admin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: #5c7087;
+  margin: 24px 0;
+}
+.admin-user-detail {
+  max-width: 760px;
+}
+.admin-user-detail > .account-switch {
+  margin: 0 0 20px;
+  justify-content: flex-start;
+}
+.admin-user-detail h2 {
+  font-size: 25px;
+  font-weight: 560;
+}
+.admin-user-detail > .live-form {
+  margin-top: 24px;
+}
+.admin-checkbox {
+  display: flex !important;
+  flex-direction: row !important;
+  gap: 12px !important;
+  align-items: flex-start !important;
+  padding: 14px 0;
+  font-size: 14px !important;
+  line-height: 1.6;
+  font-weight: 450 !important;
+}
+.admin-checkbox input {
+  appearance: auto !important;
+  min-height: 22px !important;
+  height: 22px !important;
+  width: 22px !important;
+  flex: none;
+  margin: 1px 0 0 !important;
+  accent-color: #315f9e;
+}
+.admin-checkbox small {
+  display: block;
+  font-size: 12px;
+  color: #63758a;
+  margin-top: 5px;
+  line-height: 1.7;
+  font-weight: 400;
+}
+.permission-grid {
+  border-top: 1px solid #e1e8f2;
+}
+.permission-row {
+  display: grid !important;
+  grid-template-columns: 1fr 185px;
+  align-items: center;
+  gap: 16px;
+  border-bottom: 1px solid #e2e9f2;
+  padding: 16px 0;
+}
+.permission-row > span {
+  font-size: 14px;
+  line-height: 1.6;
+  font-weight: 450;
+}
+.permission-row small {
+  display: block;
+  font-size: 12px;
+  color: #5b7188;
+  font-weight: 400;
+  margin-top: 5px;
+}
+.admin-policy-note {
+  background: #edf3fa;
+  border: 1px solid #dce6f2;
+  border-radius: 12px;
+  font-size: 13px;
+  color: #48627e;
+  line-height: 1.8;
+  padding: 16px 18px;
+  margin-bottom: 24px;
+}
+.role-permission-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.role-permission-card {
+  border: 1px solid #dfe7f1;
+  border-radius: 16px;
+  padding: 24px;
+  background: #fff;
+}
+.role-permission-card h2 {
+  font-size: 19px;
+  font-weight: 560;
+  margin-bottom: 16px;
+}
+.role-permission-card .subtle-button {
+  margin-top: 16px;
+  width: 100%;
+}
+.admin-panel > .form-error {
+  margin-bottom: 20px;
+}
+.admin-panel > .form-error button {
+  display: block;
+  margin-top: 12px;
+}
+.miniapp-root .account-shortcut {
+  min-height: 44px;
+  background: transparent;
+  border: 0;
+  color: #526d88;
+}
+.miniapp-root .readonly-note {
+  padding: 12px 16px;
+  border: 1px solid #dae5f2;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #496781;
+  background: #f1f5fb;
+  margin-bottom: 20px;
+}
+@media (max-width: 800px) {
+  .admin-user-list,
+  .role-permission-list {
+    grid-template-columns: 1fr;
+  }
+  .admin-tools {
+    grid-template-columns: 1fr;
+  }
+  .permission-row {
+    grid-template-columns: 1fr;
+  }
+  .permission-row select {
+    width: 100%;
+  }
+  .account-profile h2 {
+    font-size: 23px;
+  }
+}
+@media (max-width: 640px) {
+  .account-login {
+    padding: 32px 20px;
+  }
+  .account-login > .logo {
+    align-self: flex-start;
+  }
+  .account-intro h1 {
+    font-size: 27px;
+  }
+  .account-name-grid {
+    grid-template-columns: 1fr;
+  }
+  .account-shield {
+    margin-top: 8px;
+  }
+  .admin-tabs {
+    width: 100%;
+  }
+  .admin-tabs > button {
+    padding: 10px;
+    font-size: 12px;
+    flex: 1;
+    justify-content: center;
+    gap: 6px;
+  }
+  .role-permission-card {
+    padding: 20px;
+  }
+  .admin-user-list > button {
+    padding: 16px;
+  }
+  .admin-panel .admin-checkbox {
+    font-size: 13px !important;
+  }
+  .admin-user-detail h2 {
+    font-size: 23px;
+  }
+  .admin-tools > select {
+    font-size: 16px;
+  }
+  .account-login .account-intro p {
+    font-size: 14px;
+  }
+  .account-access {
+    padding-bottom: 20px;
+  }
+  .miniapp-root .mini-unit.account-shortcut {
+    display: none;
+  }
+}
+.account-fieldset {
+  display: contents;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.account-fieldset:disabled {
+  opacity: 0.8;
+}

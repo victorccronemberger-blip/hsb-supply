@@ -318,6 +318,7 @@ export default function VisualDashboard({
   onCount,
   onSearch,
   liveState,
+  canWrite = true,
 }) {
   const total = liveState
       ? items.filter((i) => i.monitored).length
@@ -459,6 +460,7 @@ export default function VisualDashboard({
           whileHover={{ y: -3 }}
           whileTap={{ scale: 0.98 }}
           onClick={onEntry}
+          disabled={!canWrite}
         >
           <span className="glyph-tile">
             <SupplyGlyph kind="delivery" />
@@ -473,6 +475,7 @@ export default function VisualDashboard({
           whileHover={{ y: -3 }}
           whileTap={{ scale: 0.98 }}
           onClick={onCount}
+          disabled={!canWrite}
         >
           <span className="glyph-tile">
             <SupplyGlyph kind="count" />
@@ -593,6 +596,7 @@ export default function VisualDashboard({
               <div>
                 <b>{event.title}</b>
                 <small>{event.name}</small>
+                {event.by && <small>Por {event.by}</small>}
               </div>
               <span className="feed-value">
                 {event.value}

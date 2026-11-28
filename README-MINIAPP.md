@@ -12,3 +12,17 @@ Aplicativo React 19 / Vite, conectado à API de produção `https://api.cyara.co
 - Módulos operacionais são carregados em `/operacao/?embed=1&view=...`, com navegação e estilo integrados ao aplicativo. Eles usam a mesma API e o mesmo controle de revisões.
 
 Publicação: primeiro atualizar `main` e verificar `/health` com `miniappVersion: 1`; depois publicar `dist-miniapp/`, manifesto, ícones e worker na branch `frontend`, preservando `/design/` e `/operacao/`. A automação `production-smoke` verifica login, estado, versões e hashes dos arquivos publicados. Testes com movimentação usam banco temporário; a verificação de produção é somente leitura.
+
+## Contas e aprovação
+
+O login individual usa matrícula e senha. O auto cadastro coleta nome, sobrenome, cargo, matrícula e senha e permanece pendente até aprovação administrativa. Os cinco cargos solicitados têm identificadores estáveis. Escolher um cargo no formulário nunca concede administração.
+
+O primeiro administrador é criado pela tela de implantação, usando a chave anterior da empresa. Após esse primeiro cadastro, o acesso compartilhado anterior é desativado e suas sessões são encerradas. Nenhuma conta pessoal é criada automaticamente pelo deploy.
+
+O painel administrativo aprova, rejeita ou suspende contas, configura regras por cargo e exceções individuais (herdar, permitir, negar). As regras iniciais dos cargos preservam os acessos anteriores; a administração define a política antes de aprovar funcionários. Administradores mantêm acesso integral. O próprio administrador não pode suspender ou remover seu acesso administrativo.
+
+As permissões são aplicadas na API: consulta de estoque/histórico/relatórios, escrita de saldos/consumos/lote, importação de espelhos, alteração de parâmetros e restauração de backups. Exceções individuais substituem a regra do cargo. O servidor consulta as regras atuais, inclusive em sessões abertas. Não há divisão de dados por setor nem restrição de cópia de dados já autorizados para consulta.
+
+Matrículas são texto, preservam zeros à esquerda e têm unicidade após normalização para maiúsculas. Senhas de 15 a 128 caracteres são armazenadas por scrypt com salt individual (N=32768, r=8, p=3), nunca como texto. Cookies são HttpOnly/Secure/SameSite. Limites de tentativas persistem no SQLite, e a troca de senha invalida as outras sessões. As consultas usam parâmetros, sem concatenação de entradas no SQL.
+
+Contas, regras, sessões e registros administrativos ficam em tabelas próprias no banco persistente. Backups de estoque não carregam hashes de senha nem alteram as contas. Cada gravação de estoque registra o usuário autenticado pelo servidor, com um registro de autoria independente do histórico restaurável.

@@ -21,13 +21,23 @@ export const displayTime = (at) =>
       })
     : "Sem horário registrado";
 export async function api(path, options = {}) {
-  const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),30000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
   let response;
-  try { response = await fetch(liveOrigin + path, {
-    ...options,credentials: "include",cache: "no-store",signal: options.signal ?? controller.signal,
-  }); } catch { throw Error("Não foi possível conectar ao servidor. Verifique sua conexão."); }
-  finally { clearTimeout(timer); }
+  try {
+    response = await fetch(liveOrigin + path, {
+      ...options,
+      credentials: "include",
+      cache: "no-store",
+      signal: options.signal ?? controller.signal,
+    });
+  } catch {
+    throw Error(
+      "Não foi possível conectar ao servidor. Verifique sua conexão.",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
   if (response.status === 401) {
     if (path !== "/login")
       window.dispatchEvent(new Event("cyara:session-expired"));
@@ -45,13 +55,29 @@ export async function api(path, options = {}) {
       message.message || "Não foi possível confirmar a operação.",
     );
     error.status = response.status;
+    error.fields = message.fields;
     throw error;
   }
   return response;
 }
 export async function loadState() {
+  const account = await (await api("/api/me")).json();
+  if (!account.bootstrap && !account.permissions?.["inventory.read"])
+    return {
+      account,
+      state: {
+        items: [],
+        audit: [],
+        receipts: [],
+        batches: [],
+        settings: { confirmed: true, base: "recent", weeks: 2, days: 4 },
+      },
+      revision: 0,
+      updatedAt: null,
+    };
   const response = await api("/api/state");
   return {
+    account,
     state: await response.json(),
     revision: Number(response.headers.get("X-HSB-Revision")),
     updatedAt: response.headers.get("X-HSB-Updated-At"),
@@ -156,6 +182,9 @@ export function activityRows(state) {
         type: /entrada|recebimento/i.test(event.action) ? "entry" : "count",
         at: event.at,
         code: event.code,
+        by: event.actor
+          ? event.actor.nome + " · " + event.actor.matricula
+          : null,
         detail: event.detail,
       };
     });

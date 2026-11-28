@@ -39,6 +39,9 @@ import {
 import "./workspace.css";
 import "./miniapp.css";
 import InstallUpdate from "./InstallUpdate.jsx";
+import AccountAccess, { MyAccount } from "./AccountAccess.jsx";
+import AdminPanel from "./AdminPanel.jsx";
+import "./accounts.css";
 
 const modules = {
   critical: ["Lista crítica", Package],
@@ -101,16 +104,38 @@ export default function MiniApp() {
     [notice, setNotice] = useState(""),
     [install, setInstall] = useState(null),
     [installHelp, setInstallHelp] = useState(false),
-    [pending, setPending] = useState(() => {
-      try {
-        return JSON.parse(sessionStorage.getItem("cyara:pending-movement"));
-      } catch {
-        return null;
-      }
-    });
+    [pending, setPending] = useState(null);
   const savingRef = useRef(false),
     requestVersion = useRef(0);
   const [authRequired, setAuthRequired] = useState(false);
+  const activeOwner = useRef(null);
+  const pendingKey = () =>
+    "cyara:pending-movement:" + (snapshot?.account?.user?.id || "bootstrap");
+  const can = (key) =>
+    !!snapshot?.account?.bootstrap || !!snapshot?.account?.permissions?.[key];
+  const modulePermission = (name) =>
+    name === "import"
+      ? "receipts.import"
+      : name === "batch"
+        ? "inventory.write"
+        : "inventory.read";
+  useEffect(() => {
+    const owner = snapshot ? snapshot.account.user?.id || "bootstrap" : null;
+    if (owner === activeOwner.current) return;
+    activeOwner.current = owner;
+    setPending(null);
+    setEditor(null);
+    setPick(null);
+    setCamera(false);
+    setMenu(false);
+    setNotice("");
+    if (owner)
+      try {
+        setPending(
+          JSON.parse(sessionStorage.getItem("cyara:pending-movement:" + owner)),
+        );
+      } catch {}
+  }, [snapshot?.account?.user?.id, Boolean(snapshot)]);
   async function refresh() {
     const version = ++requestVersion.current;
     try {
@@ -236,6 +261,7 @@ export default function MiniApp() {
     navigate("item/" + row.id);
   }
   function openMovement(row, mode = "entry") {
+    if (!can("inventory.write")) return;
     setEditor({ code: row.id, mode });
     setAmount(
       mode === "physical-count" && Number.isFinite(row.physical)
@@ -246,28 +272,27 @@ export default function MiniApp() {
     setError("");
   }
   function startPick(mode) {
+    if (!can("inventory.write")) return;
     setSearch("");
     setFilter("Todos");
     setPick(mode);
   }
-  function clearPending() {
+  function clearPending(key = pendingKey()) {
     setPending(null);
     try {
-      sessionStorage.removeItem("cyara:pending-movement");
+      sessionStorage.removeItem(key);
     } catch {}
   }
   async function persist(operation) {
     if (savingRef.current) return;
+    const storageKey = pendingKey();
     savingRef.current = true;
     setSaving(true);
     setError("");
     try {
       setPending(operation);
       try {
-        sessionStorage.setItem(
-          "cyara:pending-movement",
-          JSON.stringify(operation),
-        );
+        sessionStorage.setItem(storageKey, JSON.stringify(operation));
       } catch {}
       const response = await api("/api/movements", {
         method: "POST",
@@ -275,13 +300,13 @@ export default function MiniApp() {
         body: JSON.stringify(operation),
       });
       const result = await response.json();
-      clearPending();
+      clearPending(storageKey);
       setEditor(null);
       await refresh();
       setNotice("Lançamento confirmado · " + displayTime(result.updatedAt));
     } catch (e) {
       if (e.status && e.status < 500) {
-        clearPending();
+        clearPending(storageKey);
         if (e.status === 409) await refresh().catch(() => {});
       }
       setError(e.message);
@@ -370,7 +395,16 @@ export default function MiniApp() {
       <div className="workspace-root miniapp-root">
         <header className="global-header">
           <Logo />
-          <span className="mini-unit">Hospital Osasco</span>
+          <button
+            className="mini-unit account-shortcut"
+            onClick={() => navigate("account")}
+          >
+            {snapshot.account.user
+              ? snapshot.account.user.nome +
+                " · " +
+                snapshot.account.user.cargoNome
+              : "Concluir cadastro individual"}
+          </button>
           <button
             className="command-trigger"
             onClick={() => {
@@ -413,6 +447,11 @@ export default function MiniApp() {
               <button
                 key={name}
                 aria-label={label}
+                disabled={
+                  (name === "receive" && !can("inventory.write")) ||
+                  (["materials", "scan"].includes(name) &&
+                    !can("inventory.read"))
+                }
                 aria-current={active === name ? "page" : undefined}
                 className={name === "scan" ? "scanner-nav" : ""}
                 onClick={() =>
@@ -481,7 +520,52 @@ export default function MiniApp() {
                 </button>
               </div>
             )}
-            {active === "home" ? (
+            {active === "admin" ? (
+              snapshot.account.user?.isAdmin ? (
+                <>
+                  <div className="workspace-heading">
+                    <div className="page-title">
+                      <h1>Administração</h1>
+                      <p className="mini-last-change">
+                        Cadastros, cargos e exceções individuais
+                      </p>
+                    </div>
+                  </div>
+                  <AdminPanel
+                    currentUser={snapshot.account.user}
+                    onUpdated={refresh}
+                  />
+                </>
+              ) : (
+                <div className="empty">
+                  <h1>Acesso administrativo necessário</h1>
+                </div>
+              )
+            ) : active === "account" ? (
+              <>
+                <div className="workspace-heading">
+                  <div className="page-title">
+                    <h1>Minha conta</h1>
+                  </div>
+                </div>
+                <MyAccount account={snapshot.account} onUpdated={refresh} />
+              </>
+            ) : !can("inventory.read") ? (
+              <div className="access-empty">
+                <ShieldCheck size={40} />
+                <h1>Seu acesso está ativo</h1>
+                <p>
+                  A consulta de estoque ainda não foi liberada para sua conta.
+                  Procure a administração para revisar suas permissões.
+                </p>
+                <button
+                  className="subtle-button"
+                  onClick={() => navigate("account")}
+                >
+                  Minha conta
+                </button>
+              </div>
+            ) : active === "home" ? (
               <>
                 <div className="workspace-heading">
                   <div className="page-title">
@@ -492,6 +576,7 @@ export default function MiniApp() {
                   </div>
                   <button
                     className="primary small"
+                    disabled={!can("inventory.write")}
                     onClick={() => startPick("entry")}
                   >
                     <Plus size={16} />
@@ -508,6 +593,7 @@ export default function MiniApp() {
                   </button>
                 )}
                 <VisualDashboard
+                  canWrite={can("inventory.write")}
                   items={rows}
                   activity={activities}
                   liveState={snapshot.state}
@@ -648,6 +734,7 @@ export default function MiniApp() {
                           <b>{row.title}</b>
                           <small>{row.name}</small>
                           <small>{row.time}</small>
+                          {row.by && <small>Por {row.by}</small>}
                         </span>
                         <strong>{row.value}</strong>
                         <ChevronRight size={14} />
@@ -665,7 +752,9 @@ export default function MiniApp() {
                   </button>
                 )}
               </>
-            ) : moduleName && modules[moduleName] ? (
+            ) : moduleName &&
+              modules[moduleName] &&
+              can(modulePermission(moduleName)) ? (
               <>
                 <div className="workspace-heading">
                   <div className="page-title">
@@ -748,7 +837,12 @@ export default function MiniApp() {
                 <div className="live-detail-actions">
                   <button
                     className="primary"
-                    disabled={!online || saving || Boolean(pending)}
+                    disabled={
+                      !online ||
+                      saving ||
+                      Boolean(pending) ||
+                      !can("inventory.write")
+                    }
                     onClick={() => openMovement(selected, "entry")}
                   >
                     <Plus size={17} />
@@ -756,7 +850,12 @@ export default function MiniApp() {
                   </button>
                   <button
                     className="subtle-button"
-                    disabled={!online || saving || Boolean(pending)}
+                    disabled={
+                      !online ||
+                      saving ||
+                      Boolean(pending) ||
+                      !can("inventory.write")
+                    }
                     onClick={() => openMovement(selected, "physical-count")}
                   >
                     <NotebookPen size={17} />
@@ -764,7 +863,12 @@ export default function MiniApp() {
                   </button>
                   <button
                     className="subtle-button"
-                    disabled={!online || saving || Boolean(pending)}
+                    disabled={
+                      !online ||
+                      saving ||
+                      Boolean(pending) ||
+                      !can("inventory.write")
+                    }
                     onClick={() => openMovement(selected, "withdrawal")}
                   >
                     <ArrowUpRight size={17} />
@@ -1019,15 +1123,33 @@ export default function MiniApp() {
         </Sheet>
         <Sheet open={menu} onOpenChange={setMenu} title="Seu Cyara">
           <div className="mini-menu">
-            {Object.entries(modules).map(([name, [label, Icon]]) => (
-              <button key={name} onClick={() => navigate("module/" + name)}>
+            <button onClick={() => navigate("account")}>
+              <span>
+                <ShieldCheck size={21} />
+              </span>
+              <b>Minha conta e senha</b>
+              <ChevronRight size={16} />
+            </button>
+            {snapshot.account.user?.isAdmin && (
+              <button onClick={() => navigate("admin")}>
                 <span>
-                  <Icon size={21} />
+                  <ShieldCheck size={21} />
                 </span>
-                <b>{label}</b>
+                <b>Painel administrativo</b>
                 <ChevronRight size={16} />
               </button>
-            ))}
+            )}
+            {Object.entries(modules)
+              .filter(([name]) => can(modulePermission(name)))
+              .map(([name, [label, Icon]]) => (
+                <button key={name} onClick={() => navigate("module/" + name)}>
+                  <span>
+                    <Icon size={21} />
+                  </span>
+                  <b>{label}</b>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
             <button
               onClick={async () => {
                 if (install) {
@@ -1109,59 +1231,11 @@ function MaterialCard({ row, onClick }) {
   );
 }
 function Login({ onLogin }) {
-  const [password, setPassword] = useState(""),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
   return (
-    <div className="workspace-root miniapp-root startup mini-login">
+    <div className="workspace-root miniapp-root startup mini-login account-login">
       <Logo />
-      <SupplyGlyph kind="delivery" />
-      <h1>Seu almoxarifado, na mão.</h1>
-      <form
-        className="live-form"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (busy) return;
-          setBusy(true);
-          setError("");
-          try {
-            await api("/login", {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "X-HSB-Request": "1",
-              },
-              body: JSON.stringify({ password }),
-            });
-            await onLogin();
-          } catch (e) {
-            setError(e.message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <label>
-          Senha de acesso
-          <input
-            type="password"
-            autoComplete="current-password"
-            required
-            maxLength={256}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {error && (
-          <p role="alert" className="form-error">
-            {error}
-          </p>
-        )}
-        <button className="primary full" disabled={busy}>
-          {busy ? "Entrando…" : "Entrar no Cyara"}
-        </button>
-      </form>
-      <InstallUpdate busy={busy} />
+      <AccountAccess onLogin={onLogin} />
+      <InstallUpdate busy={false} />
     </div>
   );
 }
