@@ -1,4 +1,4 @@
-name: Verificar atualização em produção
+name: Verificar regras de estoque publicadas
 on:
   push:
     branches: [production-smoke]
@@ -7,15 +7,45 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      HSB_SMOKE_PASSWORD: ${{ secrets.HSB_SMOKE_PASSWORD }}
     steps:
-      - name: Verificar frontend e saúde da API
+      - uses: actions/checkout@v4
+        with:
+          ref: 2f746de
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm test
+      - name: Verificar versões e sessão na produção
         run: |
-          for attempt in {1..12}; do
-            if curl -fsS --max-time 10 'https://cyara.com.br/assets/app.js?release=f2aa7f0' | grep -F 'const systemAfter = (x.s ?? 0) + r.confirmed' >/dev/null &&
-               curl -fsS --max-time 10 'https://api.cyara.com.br/health' | grep -F '"status":"ok"' >/dev/null; then
-              echo 'Recebimento acumulativo publicado e API acessível'
-              exit 0
-            fi
-            sleep 10
-          done
-          exit 1
+          python - <<'PY'
+          import hashlib, json, os, time, urllib.request, http.cookiejar
+          from pathlib import Path
+          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def request(path, data=None):
+              req=urllib.request.Request('https://api.cyara.com.br'+path, data=None if data is None else json.dumps(data).encode(), headers={'X-HSB-Request':'1','Origin':'https://cyara.com.br','Content-Type':'application/json'})
+              return client.open(req,timeout=15)
+          for attempt in range(18):
+              try:
+                  with request('/health') as res:
+                      assert json.load(res)['rulesVersion']==2
+                  for name in ['app.js','bootstrap.js','receipt-rules.js']:
+                      with urllib.request.urlopen('https://cyara.com.br/assets/'+name+'?release=87ea452',timeout=15) as res:
+                          assert hashlib.sha256(res.read()).digest()==hashlib.sha256(Path('public',name).read_bytes()).digest(),name
+                  break
+              except Exception:
+                  if attempt==17: raise
+                  time.sleep(10)
+          with request('/login',{'password':os.environ['HSB_SMOKE_PASSWORD']}) as res:
+              assert res.status==204
+          with request('/api/state') as res:
+              assert res.headers['Access-Control-Allow-Origin']=='https://cyara.com.br'
+              state=json.load(res)
+              assert len(state['items'])==4483 and len({i['code'] for i in state['items']})==4483
+          with request('/api/revision') as res:
+              assert isinstance(json.load(res)['rev'],int)
+          with request('/logout',{}) as res:
+              assert res.status==204
+          print('OK: versões completas de frontend/backend, regras de estoque, login, cadastro, revisão e logout em produção')
+          PY
