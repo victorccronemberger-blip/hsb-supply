@@ -194,7 +194,7 @@ app.use((req, res, next) => {
   next();
 });
 app.get("/health", (_, res) =>
-  res.json({ service: "hsb-supply", status: "ok" }),
+  res.json({ service: "hsb-supply", status: "ok", rulesVersion: 2 }),
 );
 app.use(
   "/assets",
