@@ -10,17 +10,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dd55596846d8de12ab172a306fe5beeb84946d9e
+          ref: 8a0bbaf5d4cc924cefa3f296d52abb08e40c192f
       - name: Conferir arquivos publicados
         run: |
           python - <<'PY'
           import hashlib,time,urllib.request,re
           from pathlib import Path
-          files=['design/index.html','design/assets/index-DlEebc7B.js','design/assets/index-TQZlGAxT.css']
+          files=['design/index.html','design/assets/index-DbJ7Cqrh.js','design/assets/index-CVUFMRsl.css']
           for attempt in range(18):
               try:
                   for file in files:
-                      with urllib.request.urlopen('https://cyara.com.br/'+file+'?v=dd55596',timeout=15) as response:
+                      with urllib.request.urlopen('https://cyara.com.br/'+file+'?v=8a0bbaf',timeout=15) as response:
                           live=response.read()
                           assert hashlib.sha256(live).digest()==hashlib.sha256(Path(file).read_bytes()).digest(),file
                   break
