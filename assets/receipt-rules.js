@@ -36,7 +36,7 @@ export function planReceipts(items, history, incoming, at) {
       throw Error(
         "A revisão de " +
           row.code +
-          " altera uma carga anterior ao controle de movimentos. Confira os saldos e registre o ajuste manual antes de continuar.",
+          " altera uma carga anterior ao controle de movimentos. Confira os saldos e registre o ajuste manual. Para esta revisão histórica, conserve o espelho como documento de conferência.",
       );
     const original = changed.get(row.code) || originals.get(row.code);
     const receipt = { ...row, loaded: at, credited: { s: null, f: null } };
