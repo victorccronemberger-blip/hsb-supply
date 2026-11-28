@@ -16,7 +16,7 @@ def verify(file):
  else:assert hashlib.sha256(r.content).digest()==hashlib.sha256(expected).digest(),file
 for attempt in range(24):
  try:
-  health=requests.get('https://api.cyara.com.br/health',timeout=15);health.raise_for_status();assert health.json().get('authVersion')==2
+  health=requests.get('https://api.cyara.com.br/health',timeout=15);health.raise_for_status();assert health.json().get('authVersion')==3
   with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(verify,files))
   break
  except Exception as e:

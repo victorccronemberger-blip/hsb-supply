@@ -16,7 +16,7 @@ jobs:
           path: frontend
       - uses: actions/checkout@v4
         with:
-          ref: a3e46950054f229fd34d441e3f5f25db9b7161d2
+          ref: b8b33415b5469695c0d30799192e7625ed5cb467
           path: backend
       - uses: actions/setup-node@v4
         with:
