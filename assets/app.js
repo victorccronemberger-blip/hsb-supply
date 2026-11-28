@@ -230,7 +230,7 @@ function derive(x) {
     basis = number(stock)
       ? useF || base === "physical"
         ? "Físico"
-        : "Espelho / sistema"
+        : "Sistêmico"
       : "Sem saldo",
     last = maxDay(number(x.s) ? x.sd : null, number(x.f) ? x.fd : null),
     decisionDate = number(stock)
@@ -241,7 +241,7 @@ function derive(x) {
     decisionAge = dateAge(decisionDate),
     staleDecision = decisionAge === null || decisionAge >= state.settings.days,
     age = dateAge(last),
-    validation = monitored && (age === null || age >= state.settings.days),
+    validation = monitored && staleDecision,
     critical = monitored && number(stock) && target !== null && stock < target,
     shortage = critical ? Math.max(0, target - stock) : null,
     excess =
@@ -403,7 +403,7 @@ function dashboard(rows) {
       )
       .join(
         "",
-      )}</div>${metric("Críticos", crit.length)}${metric("Suficientes", good.length)}${metric("Sem saldo conhecido", unknown.length)}${metric("Sem meta de consumo", lack.length)}${metric("Taxa crítica entre avaliáveis", pct(crit.length, crit.length + good.length))}</div><div class="panel"><h2>Inventário e confiabilidade</h2>${metric("Acuracidade · físico manual", pct(verifiedOk.length, verified.length))}${metric("Contagens físicas registradas", rows.filter((x) => number(x.f) && x.fsource === "Manual").length)}${metric("Físico de referência (espelho)", rows.filter((x) => number(x.f) && x.fsource === "Espelho").length)}${metric("Validação sem data", val.filter((x) => x.age === null).length)}${metric("Validação vencida", val.filter((x) => x.age !== null).length)}${metric("Último espelho", br(latest))}<p class="muted">A acuracidade exclui o físico derivado do espelho; só considera o físico manual comparável. Confira as datas dos dois registros.</p></div></div><div class="two"><div class="panel"><h2>Recebimentos · ${fmt(rec.length)} registros</h2><div class="bar">${stat.map(([s, n], i) => `<i style="width:${rec.length ? (n / rec.length) * 100 : 0}%;background:${["#147b68", "#d09b43", "#e7b65f", "#b6323d", "#a1b4c2"][i]}"></i>`).join("")}</div>${stat.map(([s, n]) => metric(s, n)).join("")}${metric("Atendimento integral ou superior", pct(full.length, confirmed.length))}</div><div class="panel"><h2>Fila operacional</h2><p>O estoque é avaliado por código. Os substitutos são apresentados separadamente, sem somar unidades ou apresentações.</p><br><div class="actions"><button class="btn primary" onclick="navigate('critical')">Abrir lista crítica</button><button class="btn" onclick="navigate('validation')">Abrir validação</button><button class="btn" onclick="navigate('inventory')">Consultar materiais</button></div><div class="actions" style="margin-top:10px"><button class="btn" onclick="exportAction('ask')">Solicitações XLSX</button><button class="btn" onclick="exportAction('return')">Excedentes XLSX</button><button class="btn" onclick="exportAction('subs')">Substitutos XLSX</button></div></div></div>`
+      )}</div>${metric("Críticos", crit.length)}${metric("Suficientes", good.length)}${metric("Sem saldo conhecido", unknown.length)}${metric("Sem meta de consumo", lack.length)}${metric("Taxa crítica entre avaliáveis", pct(crit.length, crit.length + good.length))}</div><div class="panel"><h2>Inventário e confiabilidade</h2>${metric("Acuracidade · físico manual", pct(verifiedOk.length, verified.length))}${metric("Contagens físicas registradas", rows.filter((x) => number(x.f) && x.fsource === "Manual").length)}${metric("Físico de referência (espelho)", rows.filter((x) => number(x.f) && x.fsource === "Espelho").length)}${metric("Validação sem data", val.filter((x) => x.decisionAge === null).length)}${metric("Validação vencida", val.filter((x) => x.decisionAge !== null).length)}${metric("Último espelho", br(latest))}<p class="muted">A acuracidade exclui o físico derivado do espelho; só considera o físico manual comparável. Confira as datas dos dois registros.</p></div></div><div class="two"><div class="panel"><h2>Recebimentos · ${fmt(rec.length)} registros</h2><div class="bar">${stat.map(([s, n], i) => `<i style="width:${rec.length ? (n / rec.length) * 100 : 0}%;background:${["#147b68", "#d09b43", "#e7b65f", "#b6323d", "#a1b4c2"][i]}"></i>`).join("")}</div>${stat.map(([s, n]) => metric(s, n)).join("")}${metric("Atendimento integral ou superior", pct(full.length, confirmed.length))}</div><div class="panel"><h2>Fila operacional</h2><p>O estoque é avaliado por código. Os substitutos são apresentados separadamente, sem somar unidades ou apresentações.</p><br><div class="actions"><button class="btn primary" onclick="navigate('critical')">Abrir lista crítica</button><button class="btn" onclick="navigate('validation')">Abrir validação</button><button class="btn" onclick="navigate('inventory')">Consultar materiais</button></div><div class="actions" style="margin-top:10px"><button class="btn" onclick="exportAction('ask')">Solicitações XLSX</button><button class="btn" onclick="exportAction('return')">Excedentes XLSX</button><button class="btn" onclick="exportAction('subs')">Substitutos XLSX</button></div></div></div>`
   );
 }
 function match(x) {
@@ -439,7 +439,7 @@ function eligibleRows(rows) {
       .filter((x) => x.validation)
       .sort(
         (x, y) =>
-          (y.age ?? 1e9) - (x.age ?? 1e9) || x.name.localeCompare(y.name),
+          (y.decisionAge ?? 1e9) - (x.decisionAge ?? 1e9) || x.name.localeCompare(y.name),
       );
   else a = a.sort((x, y) => x.name.localeCompare(y.name));
   if (filter === "critical") a = a.filter((x) => x.critical);
@@ -450,9 +450,9 @@ function eligibleRows(rows) {
   if (filter === "unknown") a = a.filter((x) => !number(x.stock));
   if (filter === "diff") a = a.filter((x) => x.diff !== null && x.diff !== 0);
   if (filter === "excess") a = a.filter((x) => x.excess > 0);
-  if (filter === "nodate") a = a.filter((x) => x.age === null);
+  if (filter === "nodate") a = a.filter((x) => x.decisionAge === null);
   if (filter === "old")
-    a = a.filter((x) => x.age !== null && x.age >= state.settings.days);
+    a = a.filter((x) => x.decisionAge !== null && x.staleDecision);
   return a;
 }
 function table(headers, html) {
@@ -478,7 +478,7 @@ function stockView(rows) {
     validation: [
       "03 / Confiabilidade",
       "Validação preventiva",
-      `Materiais monitorados sem atualização há ${state.settings.days} dias ou sem data.`,
+      `Materiais monitorados cujo saldo usado na decisão está sem data ou tem ${state.settings.days} dias ou mais.`,
     ],
     inventory: [
       "04 / Operação",
@@ -529,11 +529,11 @@ function stockTable(rows) {
     "Substitutos (S/F)",
     "Situação",
   ];
-  if (current === "validation") headers.splice(6, 0, "Dias sem atualização");
+  if (current === "validation") headers.splice(6, 0, "Idade do saldo usado");
   let html = slice
     .map(
       (x) =>
-        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span></td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.age === null ? "Sem data" : x.age}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
+        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span></td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
     )
     .join("");
   return table(headers, html) + pagination(a.length);
@@ -1138,7 +1138,7 @@ function settingsView() {
       "Configurações e backup",
       "Regras de estoque e cópias de segurança.",
     ) +
-    `<div class="panel"><h2>Parâmetros operacionais</h2><form id="settingsform" onsubmit="applySettings(event)"><div class="settings"><div><label class="settinglabel">Cobertura desejada (semanas)</label><input type="number" name="weeks" min="0.1" max="52" step="0.1" required value="${s.weeks}"><p>Meta arredondada para cima. Consumo inicial estimado por CD30 × 7.</p></div><div><label class="settinglabel">Prazo de validação preventiva (dias)</label><input type="number" name="days" min="1" max="365" step="1" required value="${s.days}"><p>Apenas materiais monitorados. Sem data também gera pendência.</p></div><div><label class="settinglabel">Saldo usado para decisões</label><select name="base">${[
+    `<div class="panel"><h2>Parâmetros operacionais</h2><form id="settingsform" onsubmit="applySettings(event)"><div class="settings"><div><label class="settinglabel">Cobertura desejada (semanas)</label><input type="number" name="weeks" min="0.1" max="52" step="0.1" required value="${s.weeks}"><p>Meta arredondada para cima. Consumo inicial estimado por CD30 × 7.</p></div><div><label class="settinglabel">Prazo de validação preventiva (dias)</label><input type="number" name="days" min="1" max="365" step="1" required value="${s.days}"><p>O prazo considera a data do saldo usado na decisão. Saldo sem data também gera pendência.</p></div><div><label class="settinglabel">Saldo usado para decisões</label><select name="base">${[
       ["recent", "Mais recente (físico em caso de empate)"],
       ["system", "Apenas sistêmico"],
       ["physical", "Apenas físico"],
@@ -1562,7 +1562,7 @@ function operationalSheet(name, a) {
     "Timestamp sistêmico BRT",
     "Timestamp físico BRT",
     "Origem físico",
-    ...(validation ? ["Dias sem atualização"] : []),
+    ...(validation ? ["Saldo usado na decisão", "Data de referência da decisão", "Idade do saldo usado (dias)"] : []),
     "A solicitar",
     "Excedente",
     "Substitutos oficiais (S/F)",
@@ -1583,7 +1583,7 @@ function operationalSheet(name, a) {
     time(x.st),
     time(x.ft),
     physicalLabel(x),
-    ...(validation ? [x.age] : []),
+    ...(validation ? [x.basis, x.decisionDate, x.decisionAge] : []),
     x.shortage,
     x.excess,
     subsText(x),
