@@ -12,11 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 122d3f1749fddef680f12e62eb0dafd1c6c18c48
+          ref: 6f43c8f7d31a93a334ff662fde0481340f60c338
           path: frontend
       - uses: actions/checkout@v4
         with:
-          ref: b8b33415b5469695c0d30799192e7625ed5cb467
+          ref: 7d7b29d9020c925cd9d75688185e2aae1459a225
           path: backend
       - uses: actions/setup-node@v4
         with:
@@ -28,12 +28,16 @@ jobs:
         run: |
           python -m pip install requests playwright Pillow
           python -m playwright install --with-deps chromium
-      - name: Testar cadastro e painel em ambiente descartável
+      - name: Testar painel reservado e reset em ambiente descartável
+        env:
+          CYARA_ADMIN_PASSWORD: Acesso de teste Cyara 2026
         run: |
+          export CYARA_TEST_ADMIN_SEED="$RUNNER_TEMP/test-admin.json"
+          node .github/scripts/provision-test-admin.mjs
           HSB_DATA_DIR="$RUNNER_TEMP/cyara-accounts" HSB_LOCAL_HTTP=1 PORT=31853 node backend/server.js &
           python .github/scripts/local-app.py &
           sleep 2
-          python .github/scripts/test-accounts-ui.py
+          python .github/scripts/test-admin-reset-ui.py
       - name: Verificar publicação e navegação real sem alterar saldos
         env:
           HSB_SMOKE_PASSWORD: ${{ secrets.HSB_SMOKE_PASSWORD }}
