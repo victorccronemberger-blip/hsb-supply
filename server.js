@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
 import { planReceipts } from "./public/receipt-rules.js";
+import { applyMovement } from "./movement-rules.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // On Hostinger, releases rotate under hbuilds. Keep the database outside all releases and public_html.
@@ -23,6 +24,9 @@ CREATE TABLE IF NOT EXISTS inventory (id INTEGER PRIMARY KEY, rev INTEGER NOT NU
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);`);
 db.exec(
   "CREATE TABLE IF NOT EXISTS restore_backups (revision INTEGER PRIMARY KEY, saved_at TEXT NOT NULL, body TEXT NOT NULL)",
+);
+db.exec(
+  "CREATE TABLE IF NOT EXISTS movement_requests (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)",
 );
 const initial = readFileSync(join(root, "private/initial.json"), "utf8");
 db.exec("BEGIN IMMEDIATE");
@@ -194,7 +198,12 @@ app.use((req, res, next) => {
   next();
 });
 app.get("/health", (_, res) =>
-  res.json({ service: "hsb-supply", status: "ok", rulesVersion: 2 }),
+  res.json({
+    service: "hsb-supply",
+    status: "ok",
+    rulesVersion: 2,
+    miniappVersion: 1,
+  }),
 );
 app.use(
   "/assets",
@@ -306,6 +315,63 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
     throw error;
   }
   res.json({ revision: revision + 1, updatedAt });
+});
+app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
+  const operation = req.body;
+  if (
+    !operation ||
+    typeof operation.id !== "string" ||
+    !/^[a-f0-9-]{36}$/i.test(operation.id)
+  )
+    return res
+      .status(422)
+      .json({ message: "Identificador do lançamento inválido." });
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify(operation))
+    .digest("hex");
+  const previous = db
+    .prepare("SELECT fingerprint,result FROM movement_requests WHERE id=?")
+    .get(operation.id);
+  if (previous)
+    return previous.fingerprint === fingerprint
+      ? res.type("json").send(previous.result)
+      : res
+          .status(409)
+          .json({ message: "Esse identificador pertence a outro lançamento." });
+  const current = one.get();
+  if (operation.revision !== current.rev)
+    return res
+      .status(409)
+      .json({
+        message:
+          "Outro aparelho atualizou o estoque. Confira os saldos e tente novamente.",
+      });
+  const at = new Date().toISOString();
+  let state;
+  try {
+    state = applyMovement(JSON.parse(current.body), operation, at);
+    if (!validBackup(state)) throw Error("Estado incompatível com o cadastro.");
+  } catch (error) {
+    return res.status(422).json({ message: error.message });
+  }
+  const result = JSON.stringify({ revision: current.rev + 1, updatedAt: at });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!update.run(JSON.stringify(state), at, current.rev).changes) {
+      db.exec("ROLLBACK");
+      return res.sendStatus(409);
+    }
+    db.prepare("INSERT INTO movement_requests VALUES (?,?,?)").run(
+      operation.id,
+      fingerprint,
+      result,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  res.type("json").send(result);
 });
 app.use((err, req, res, next) => res.sendStatus(err.status || 500));
 app.listen(Number(process.env.PORT || 3000), local ? "127.0.0.1" : "0.0.0.0");

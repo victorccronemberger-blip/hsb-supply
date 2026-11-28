@@ -72,9 +72,9 @@ export function validBackup(v) {
           (x.f === null ? x.fd === null : !!x.fd) &&
           ts(x.st) &&
           ts(x.ft) &&
-          [null, "Manual", "Espelho"].includes(x.source) &&
+          [null, "Manual", "Espelho", "Movimento"].includes(x.source) &&
           (!Object.hasOwn(x, "fsource") ||
-            ([null, "Manual", "Espelho"].includes(x.fsource) &&
+            ([null, "Manual", "Espelho", "Movimento"].includes(x.fsource) &&
               (x.fsource !== "Espelho" || number(x.f)))) &&
           ["Auto", "Sim", "Não"].includes(x.monitor)
         );
