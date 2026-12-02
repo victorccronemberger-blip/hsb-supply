@@ -18,6 +18,9 @@ export const receiptKey = (r) =>
 
 // A receipt is a movement. An inventory count is an absolute balance as of its date.
 export function planReceipts(items, history, incoming, at) {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date(at));
   const originals = new Map(items.map((item) => [item.code, item]));
   const latest = new Map(history.map((row) => [receiptIdentity(row), row]));
   const changed = new Map(),
@@ -63,8 +66,12 @@ export function planReceipts(items, history, incoming, at) {
                 day: "2-digit",
               }).format(new Date(item[timeField]))
             : null;
+        // A newly checked delivery today can follow the opening system balance.
+        const followsOpeningBalance = row.conference === true && !previous &&
+          field === "s" && item[sourceField] === "Espelho" &&
+          row.day === today && countDay === today;
         if (
-          (countDay && row.day <= countDay) ||
+          (countDay && row.day <= countDay && !followsOpeningBalance) ||
           (clearDay && row.day <= clearDay)
         ) {
           reasons.push(field + ": contagem/limpeza posterior");

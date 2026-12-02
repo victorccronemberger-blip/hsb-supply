@@ -742,6 +742,23 @@
           display: block !important;
         }
       }
+      .conference-start { position: relative; min-width: 0; }
+      .conference-start h1 { margin: 0 0 8px; }
+      .conference-start details { margin: 16px 0; }
+      .conference-start details input { margin: 8px; max-width: 100%; }
+      .conference-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+      .conference-upload { display: inline-flex; min-height: 48px; align-items: center; cursor: pointer; }
+      .conference-start:focus-within .conference-upload { outline-offset: 4px; }
+      .conference-start:has(.conference-file:focus-visible) .conference-upload { outline: 3px solid var(--blue); }
+      #conference-status { min-height: 1.5em; overflow-wrap: anywhere; }
+      .conference-report { margin-top: 16px; }
+      .conference-report .conference-summary strong { display: block; font-size: 24px; }
+      .conference-summary { gap: 14px; }
+      @media (max-width: 650px) {
+        .conference-upload { width: 100%; justify-content: center; }
+        .conference-report .conference-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .conference-report .btn { width: 100%; white-space: normal; }
+      }
     </style>
     <meta name="theme-color" content="#102d42" />
     <link rel="manifest" href="/assets/app.webmanifest" />
@@ -772,6 +789,7 @@
       ><button class="nav" data-view="batch">
         ＋ <em>Lançamento em lote</em></button
       ><button class="nav" data-view="receipts">⇥ <em>Recebimentos</em></button
+      ><button class="nav" data-view="conference">✓ <em>Conferência</em></button
       ><button class="nav" data-view="import">
         ↑ <em>Importar espelho</em></button
       ><button class="nav" data-view="email">
