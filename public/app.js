@@ -1103,6 +1103,24 @@ async function conferenceFinish() {
     const at = stamp(),
       p = conferenceDraft,
       plan = planReceipts(state.items, state.receipts, recs, at);
+    // Never report a received quantity as applied to both balances when a
+    // newer count or an unknown code prevents the receipt rule doing so.
+    const blocked = plan.receipts.filter(
+      (r) =>
+        r.confirmed > 0 &&
+        (!map.has(r.code) ||
+          r.credited?.s !== r.confirmed ||
+          r.credited?.f !== r.confirmed),
+    );
+    if (blocked.length) {
+      const sample = blocked
+        .slice(0, 5)
+        .map((r) => r.code)
+        .join(", ");
+      throw Error(
+        `Os materiais ${sample}${blocked.length > 5 ? " e outros" : ""} têm saldo contado na mesma data ou depois, ou não estão cadastrados. Confira-os antes de concluir: não foi alterado nenhum saldo.`,
+      );
+    }
     for (const [code, item] of plan.changed) Object.assign(map.get(code), item);
     state.receipts.push(...plan.receipts);
     state.audit.push(...plan.audit);
