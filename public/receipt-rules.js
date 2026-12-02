@@ -39,6 +39,8 @@ export function planReceipts(items, history, incoming, at) {
     if (seen.has(id)) throw Error("Código repetido na carga: " + row.code);
     seen.add(id);
     const previous = latest.get(id);
+    if (previous && row.conference === true)
+      throw Error("Item já registrado nesta data e manobra: " + row.code);
     if (previous && receiptKey(previous) === receiptKey(row)) continue;
     if (!Number.isFinite(row.confirmed) || row.confirmed < 0)
       throw Error("Confirmação ausente ou inválida: " + row.code);
