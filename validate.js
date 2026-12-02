@@ -2,6 +2,11 @@ import { readFileSync } from "node:fs";
 const seed = JSON.parse(
   readFileSync(new URL("./private/initial.json", import.meta.url)),
 );
+// The historical catalog stays mandatory; the SLO catalog may be absent in
+// older backups, but cannot be partially removed or altered.
+const sloCatalog = JSON.parse(
+  readFileSync(new URL("./private/slo-catalog.json", import.meta.url)),
+);
 const number = Number.isFinite;
 const zoned = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Sao_Paulo",
@@ -49,12 +54,14 @@ export function validBackup(v) {
         "hist",
         "factor",
       ],
-      orig = new Map(seed.items.map((x) => [x.code, x]));
+      orig = new Map([...seed.items, ...sloCatalog].map((x) => [x.code, x])),
+      codes = new Set((Array.isArray(v?.items) ? v.items : []).map((x) => x.code));
     return (
       v?.version === 1 &&
       Array.isArray(v.items) &&
-      v.items.length === orig.size &&
-      new Set(v.items.map((x) => x.code)).size === orig.size &&
+      (v.items.length === seed.items.length || v.items.length === orig.size) &&
+      codes.size === v.items.length &&
+      seed.items.every((x) => codes.has(x.code)) &&
       v.items.every((x) => {
         let a = orig.get(x.code);
         return (

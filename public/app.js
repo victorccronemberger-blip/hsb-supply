@@ -133,6 +133,8 @@ function physicalLabel(x) {
       ? "Referência do espelho"
       : x.fsource === "Movimento"
         ? "Movimentação registrada"
+        : x.fsource === null
+          ? "Não conferido (zerado)"
         : "Manual / contagem";
 }
 function derive(x) {

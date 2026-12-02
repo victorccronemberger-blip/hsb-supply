@@ -219,6 +219,7 @@ app.get("/health", (_, res) =>
     rulesVersion: 2,
     miniappVersion: 1,
     authVersion: 4,
+    stockCatalogVersion: 2,
   }),
 );
 app.use(
