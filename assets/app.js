@@ -1035,12 +1035,15 @@ function visibleConferenceRows() {
       (!q || norm(r.code + " " + r.name).includes(q)),
   );
 }
+function conferenceSummary(done, readOnly) {
+  return `<div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${readOnly ? "<strong>Somente consulta</strong>" : done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div>`;
+}
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const rows = visibleConferenceRows();
   const readOnly = Boolean(receiptBeforeReset(conferenceDraft.date));
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${readOnly ? "<strong>Somente consulta</strong>" : done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p>${conferenceSummary(done, readOnly)}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
@@ -1081,23 +1084,22 @@ function conferenceMissing(code, checked) {
   conferenceUpdateProgress(code);
 }
 function conferenceUpdateProgress(code) {
-  const rendered = document.createElement("template");
-  rendered.innerHTML = conferenceRows();
   const current = $("conference-content");
-  current.querySelector(".conference-summary").replaceWith(rendered.content.querySelector(".conference-summary"));
-  current.querySelector(".conference-end button").disabled = rendered.content.querySelector(".conference-end button").disabled;
-  const selector = `[data-conference-code="${CSS.escape(code)}"]`;
-  const row = current.querySelector(selector);
-  const updated = rendered.content.querySelector(selector);
-  if (!updated) {
+  const done = conferenceDraft.recs.filter((item) => item.confirmed !== null).length;
+  current.querySelector(".conference-summary").outerHTML = conferenceSummary(done, false);
+  current.querySelector(".conference-end button").disabled = done !== conferenceDraft.recs.length;
+  const row = current.querySelector(`[data-conference-code="${CSS.escape(code)}"]`);
+  const item = conferenceDraft.recs.find((entry) => entry.code === code);
+  if (!row || !item) return;
+  if (!matchesConferenceStatus(item)) {
     row.remove();
     if (!current.querySelector(".conference-row"))
       current.querySelector(".conference-list").textContent = "Nenhum item neste filtro.";
     return;
   }
-  row.querySelector(".conference-item-status").textContent = updated.querySelector(".conference-item-status").textContent;
-  row.querySelector("input[type=checkbox]").checked = updated.querySelector("input[type=checkbox]").checked;
-  row.querySelector("input[type=number]").value = updated.querySelector("input[type=number]").value;
+  row.querySelector(".conference-item-status").textContent = item.confirmed === null ? "Pendente" : item.confirmed === 0 ? "Faltou" : "Recebido";
+  row.querySelector("input[type=checkbox]").checked = item.confirmed === 0;
+  row.querySelector("input[type=number]").value = item.confirmed ?? "";
 }
 async function conferenceLoad(input) {
   const file = input.files[0];
