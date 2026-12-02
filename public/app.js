@@ -1413,7 +1413,7 @@ function settingsView() {
       )
       .join(
         "",
-      )}</select><p>Saldo vazio não é zero. Não soma substitutos.</p></div><div><label class="settinglabel"><input name="confirmed" type="checkbox" ${s.confirmed ? "checked" : ""}> Confirmei a origem do Saldo e a interpretação do CD30</label><p>Ative somente após confirmar com o hospital. As sugestões ainda precisam de revisão.</p></div></div><br><button class="btn primary" type="submit">Salvar parâmetros</button></form></div><div class="two" style="margin-top:18px"><div class="panel"><h2>Backup integral</h2><p>As alterações confirmadas ficam no servidor. O JSON guarda uma cópia integral do estoque e do histórico. A restauração atualiza todos os aparelhos.</p><br><button class="btn primary" onclick="backup()">Exportar backup JSON</button> <button class="btn" onclick="$('restore').click()">Restaurar backup</button></div><div class="panel"><h2>Exportação Excel</h2><p>Gere um workbook com Dashboard, Lista crítica, Validação, Inventário, Recebimentos e Auditoria. Os relatórios são retratos dos dados no momento da exportação.</p><br><button class="btn" onclick="exportAll()">Exportar relatório completo</button></div></div>`
+      )}</select><p>Saldo vazio não é zero. Não soma substitutos.</p></div><div><label class="settinglabel"><input name="confirmed" type="checkbox" ${s.confirmed ? "checked" : ""}> Confirmei a origem do Saldo e a interpretação do CD30</label><p>Ative somente após confirmar com o hospital. As sugestões ainda precisam de revisão.</p></div></div><br><button class="btn primary" type="submit">Salvar parâmetros</button></form></div><div class="two" style="margin-top:18px"><div class="panel"><h2>Backup integral</h2><p>As alterações confirmadas ficam no servidor. O JSON guarda uma cópia integral do estoque e do histórico. A restauração atualiza todos os aparelhos.</p><br><button class="btn primary" onclick="backup()">Exportar backup JSON</button> <button class="btn" onclick="$('restore').click()">Selecionar backup</button><section id="restore-preview" tabindex="-1" hidden></section></div><div class="panel"><h2>Exportação Excel</h2><p>Gere um workbook com Dashboard, Lista crítica, Validação, Inventário, Recebimentos e Auditoria. Os relatórios são retratos dos dados no momento da exportação.</p><br><button class="btn" onclick="exportAll()">Exportar relatório completo</button></div></div>`
   );
 }
 function applySettings(e) {
@@ -1591,21 +1591,42 @@ function validBackup(v) {
     return false;
   }
 }
+let restoreCandidate = null;
 $("restore").onchange = async (e) => {
-  let f = e.target.files[0];
+  const file = e.target.files[0];
   e.target.value = "";
-  if (!f) return;
+  restoreCandidate = null;
+  if (!file) return;
   try {
-    if (f.size > 100e6) throw Error("Backup grande demais");
-    let v = JSON.parse(await f.text());
-    if (!validBackup(v))
-      throw Error("Backup inválido ou incompatível com o cadastro");
-    if (
-      !confirm(
-        "Restaurar este backup substitui os dados no servidor para todos os aparelhos. Exporte o backup atual antes, se necessário. Continuar?",
-      )
-    )
-      return;
+    if (!hasAccess("backup.restore")) return;
+    if (file.size > 100e6) throw Error("Arquivo acima do limite de 100 MB.");
+    const snapshot = JSON.parse(await file.text());
+    if (!validBackup(snapshot))
+      throw Error("Escolha um backup JSON compatível com o cadastro do Cyara.");
+    restoreCandidate = snapshot;
+    navigate("settings");
+    const preview = $("restore-preview");
+    preview.innerHTML = `<h2>Confira a cópia antes de restaurar</h2>
+      <p><strong>${esc(file.name)}</strong></p>
+      <ul><li>${fmt(snapshot.items.length)} materiais cadastrados</li>
+      <li>${fmt(snapshot.items.filter((item) => number(item.s)).length)} com saldo sistêmico informado</li>
+      <li>${fmt(snapshot.receipts.length)} registros de recebimento</li></ul>
+      <p>A restauração substitui o estoque e o histórico em todos os aparelhos.</p>
+      <div class="actions"><button class="btn" onclick="backup()">Baixar cópia do estado atual</button>
+      <button class="btn" onclick="restoreCandidate=null;$('restore-preview').hidden=true">Cancelar</button>
+      <button class="btn primary" onclick="confirmRestore()">Restaurar esta cópia</button></div>`;
+    preview.hidden = false;
+    preview.focus();
+  } catch (error) {
+    toast("Falha ao abrir o backup. " + error.message);
+  }
+};
+async function confirmRestore() {
+  if (!restoreCandidate || dirty || failed || !hasAccess("backup.restore")) return;
+  const v = restoreCandidate;
+  restoreCandidate = null;
+  const previous = state;
+  try {
     pending = null;
     batchPending = null;
     loadSeq++;
@@ -1620,16 +1641,13 @@ $("restore").onchange = async (e) => {
     emailDraft = null;
     emailPriorities.clear();
     let persisted = await save(true);
-    navigate("dashboard");
-    toast(
-      persisted
-        ? "Backup restaurado e salvo."
-        : "Backup restaurado na sessão. Armazenamento indisponível; mantenha o JSON.",
-    );
+    if (!persisted) state = previous;
+    navigate(persisted ? "dashboard" : "settings");
+    toast(persisted ? "Backup restaurado e salvo." : "O servidor não confirmou a restauração. Confira a sincronização.");
   } catch (e) {
     toast("Falha na restauração: " + e.message);
   }
-};
+}
 // Standard XLSX export (uncompressed ZIP, typed cells, filters, frozen header, print titles).
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   for (let i = 0; i < 8; i++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
