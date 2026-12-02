@@ -250,7 +250,7 @@ function subsHtml(x) {
   );
 }
 function heading(k, title, desc, actions = "") {
-  return `<div class="heading"><div><div class="eyebrow">${k}</div><h1>${title}</h1><p>${desc}</p></div><div class="actions hideprint">${actions}</div></div>`;
+  return `<div class="heading"><div><div class="eyebrow">${k.replace(/^\d+ \/ /, "")}</div><h1>${title}</h1><p>${desc}</p></div><div class="actions hideprint">${actions}</div></div>`;
 }
 function warning() {
   return !state.settings.confirmed
@@ -407,7 +407,7 @@ function stockView(rows) {
     critical: [
       "02 / Operação",
       "Lista crítica",
-      "Materiais monitorados abaixo da cobertura desejada.",
+      "Veja quais materiais estão abaixo da meta. Busque pelo código ou pelo nome para abrir um item.",
     ],
     validation: [
       "03 / Confiabilidade",
@@ -417,7 +417,7 @@ function stockView(rows) {
     inventory: [
       "04 / Operação",
       "Cadastro e estoque",
-      "Consulta por código, P12, descrição ou família. Clique no código para editar e ver relacionados.",
+      "Busque pelo código, P12 ou nome. Toque no código para ver detalhes e editar os saldos.",
     ],
   }[current];
   let opts =
@@ -491,7 +491,8 @@ function receiptsView() {
     heading(
       "05 / Movimentações",
       "Recebimentos",
-      "Espelhos consolidados por data e código (revisões anteriores no backup). Confirmação não é contagem física.",
+      "Consulte o que chegou em cada manobra. Use os filtros para localizar faltas e entregas parciais.",
+      hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : "",
     ) +
     toolbar([
       ["all", "Todas as situações"],
@@ -1257,10 +1258,11 @@ function importView() {
   return (
     heading(
       "06 / Entrada de dados",
-      "Importar espelho",
-      "Carregue o arquivo original da manobra. Macros não serão executadas.",
+      "Espelho já conferido",
+      "Use este fluxo se a coluna Confirmação já tiver as quantidades recebidas. Revise a prévia antes de gravar.",
+      '<button class="btn" onclick="navigate(\'conference\')">Abrir checklist de conferência</button>',
     ) +
-    `<div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador ao revisar uma manobra. Use outro identificador para uma segunda manobra independente do mesmo dia.</p></div><div class="drop" id="drop"><div style="font-size:36px;color:#147b68">↑</div><h2>Arraste o espelho de recebimento</h2><p>Arquivos .xlsx ou .xlsm · unidade HSB · aba Manobra</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Selecionar arquivo</button><div id="loading" class="muted"></div></div>` +
+    `<div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador ao revisar uma manobra. Use outro identificador para uma segunda manobra independente do mesmo dia.</p></div><div class="drop" id="drop"><div style="font-size:36px;color:#147b68">↑</div><h2>Carregar espelho preenchido</h2><p>Selecione ou arraste um .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Selecionar arquivo</button><div id="loading" class="muted"></div></div>` +
     (p
       ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A coluna Confirmação representa a entrada recebida. Revisões aplicam apenas a diferença da entrada anterior. Data, código e identificador distinguem cada manobra. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0"><button class="btn primary" onclick="commitImport()">Confirmar importação</button><button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
           ["Código", "Descrição", "Saldo", "Solicitado", "Confirmado"],
@@ -1372,7 +1374,7 @@ function auditView() {
     heading(
       "07 / Rastreabilidade",
       "Histórico e auditoria",
-      "Edições e cargas feitas nesta versão do sistema.",
+      "Consulte as alterações na ordem em que ocorreram, com data, horário e código do item.",
       `<button class="btn" onclick="exportAudit()">Exportar Excel</button>`,
     ) +
     table(
@@ -1396,7 +1398,7 @@ function settingsView() {
     heading(
       "08 / Sistema",
       "Configurações e backup",
-      "Regras de estoque e cópias de segurança.",
+      "Escolha como o Cyara calcula a lista crítica e salve uma cópia do estoque quando precisar.",
     ) +
     `<div class="panel"><h2>Parâmetros operacionais</h2><form id="settingsform" onsubmit="applySettings(event)"><div class="settings"><div><label class="settinglabel">Cobertura desejada (semanas)</label><input type="number" name="weeks" min="0.1" max="52" step="0.1" required value="${s.weeks}"><p>Meta arredondada para cima. Consumo inicial estimado por CD30 × 7.</p></div><div><label class="settinglabel">Prazo de validação preventiva (dias)</label><input type="number" name="days" min="1" max="365" step="1" required value="${s.days}"><p>O prazo considera a data do saldo usado na decisão. Saldo sem data também gera pendência.</p></div><div><label class="settinglabel">Saldo usado para decisões</label><select name="base">${[
       ["recent", "Mais recente (físico em caso de empate)"],
@@ -2132,7 +2134,7 @@ function batchView() {
     heading(
       "04 / Operação",
       "Lançamento em lote",
-      "Registre contagens e saldos finais, consumo e monitoramento por código.",
+      "Baixe o modelo, preencha os códigos e use Validar lançamento para revisar antes de salvar.",
     ) +
     `<div class="notice info">Carregue o modelo Excel preenchido ou cole as linhas abaixo. Use exclusivamente o código de material (não P12). Os valores do lote são saldos finais de conferência. Campo vazio mantém o valor anterior; zero registra saldo zerado. Repetir a mesma quantidade registra nova confirmação.</div><div class="panel"><div class="actions"><input class="file" id="batch-upload" type="file" accept=".xlsx" onchange="loadBatchWorkbook(this)"><button class="btn" onclick="document.getElementById('batch-upload').click()">Carregar modelo preenchido</button><button class="btn" onclick="batchTemplate(false)">Modelo Excel vazio</button><button class="btn" onclick="batchTemplate(true)">Modelo com fila de validação</button></div><div class="formgrid"><label>Data de referência<input id="batchdate" type="date" value="${esc(p?.date || day())}" max="${day()}"></label></div><label class="settinglabel" for="batchtext">Cole colunas: Código | Sistêmico | Físico | Consumo semanal | Monitorar</label><textarea id="batchtext" rows="9" placeholder="Código&#9;Sistêmico&#9;Físico&#9;Consumo semanal&#9;Monitorar" oninput="batchPending=null;$('batchpreview').innerHTML=''">${esc(p?.raw || "")}</textarea><div class="actions" style="margin-top:12px"><button class="btn primary" onclick="previewBatch()">Validar lançamento</button><button class="btn" onclick="batchPending=null;render()">Limpar</button></div><p>Use tabulação (cópia do Excel) ou ponto e vírgula. Quantidades com vírgula decimal são aceitas; não use separador de milhar. Monitorar: Sim, Não ou Auto.</p></div><div id="batchpreview">${p ? batchPreview(p) : ""}</div>`
   );
@@ -2668,9 +2670,10 @@ function emailView() {
     heading(
       "07 / Comunicação",
       "Preparar e-mail NS",
-      "Gere o corpo do e-mail de recebimento conforme o modelo do almoxarifado.",
+      "Prepare o relatório de faltas e parciais com a lista crítica para copiar ou baixar.",
+      latestConference() ? '<button class="btn primary" onclick="openConferenceNS()">Usar última conferência</button>' : "",
     ) +
-    `<div class="notice info">O arquivo é processado localmente. A preparação do e-mail não altera estoque, histórico ou tags críticas. Para registrar os saldos, use a opção de aplicar o espelho ao estoque.</div><div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></div><div class="drop hideprint" id="email-drop"><h2>Importar espelho para o e-mail</h2><p>Arquivo .xlsx ou .xlsm · aba Manobra · HSB</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Selecionar arquivo"}</button>${emailError ? `<p class="redtext">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div>` +
+    `<div class="notice info">Use a última conferência finalizada ou carregue um espelho preenchido para montar o relatório.</div><div class="panel"><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></div><div class="drop hideprint" id="email-drop"><h2>Importar espelho para o e-mail</h2><p>Arquivo .xlsx ou .xlsm · aba Manobra · HSB</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Selecionar arquivo"}</button>${emailError ? `<p class="redtext">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div>` +
     (p
       ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? '<button class="btn" onclick="navigate(\'conference\')">Voltar à conferência</button>' : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2>Assunto e prévia do e-mail</h2><div class="toolbar"><input id="email-subject" readonly value="${esc(emailSubject())}" style="max-width:650px"><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')
