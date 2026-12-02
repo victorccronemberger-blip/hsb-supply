@@ -83,7 +83,7 @@ function ModuleMenu({ canOpen, navigate }) {
           {names.map((name) => {
             const [title, Icon, description] = modules[name];
             return (
-              <button key={name} onClick={() => navigate("module/" + name)}>
+              <button key={name} onClick={() => navigate(moduleRoute(name))}>
                 <span><Icon size={21} /></span>
                 <div><b>{title}</b><small>{description}</small></div>
                 <ChevronRight size={16} />
@@ -111,7 +111,11 @@ const normalize = (value) =>
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
-const routeNow = () => location.hash.slice(1) || "home";
+const moduleRoute = (name) => name === "receipts" ? "receipts" : "module/" + name;
+const routeNow = () => {
+  const route = location.hash.slice(1);
+  return route === "module/receipts" ? "receipts" : route || "home";
+};
 function Logo() {
   return (
     <span className="logo">
@@ -760,6 +764,11 @@ export default function MiniApp() {
                         : receipts.length + " registros consolidados"}
                     </p>
                   </div>
+                  {active === "receipts" && can("receipts.import") && (
+                    <button type="button" className="primary small" onClick={() => navigate("module/conference")}>
+                      <ClipboardCheck size={16} /> <span>Importar espelho do dia</span>
+                    </button>
+                  )}
                 </div>
                 <label className="search-field module-search">
                   Buscar no histórico
@@ -803,11 +812,7 @@ export default function MiniApp() {
                           "Os lançamentos confirmados aparecem aqui."}</p>
                         {term ? (
                           <button type="button" className="subtle-button" onClick={() => setHistorySearch("")}>Limpar busca</button>
-                        ) : active === "receipts" && can("receipts.import") && (
-                          <button type="button" className="primary" onClick={() => navigate("module/conference")}>
-                            Importar espelho do dia
-                          </button>
-                        )}
+                        ) : null}
                       </section>
                     )}
                     {found.slice(0, limit)
@@ -1369,7 +1374,7 @@ function RelatedModules({ group, current, canOpen, navigate, showMenu }) {
       <button type="button" className="subtle-button" onClick={showMenu}>Todas as funções</button>
       {group?.[1].filter((name) => name !== current && canOpen(name)).map((name) =>
         <button type="button" className="subtle-button" key={name}
-          onClick={() => navigate("module/" + name)}>{modules[name][0]}</button>)}
+          onClick={() => navigate(moduleRoute(name))}>{modules[name][0]}</button>)}
     </nav>
   );
   return current === "conference" ? (
