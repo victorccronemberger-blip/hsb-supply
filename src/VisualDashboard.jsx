@@ -451,8 +451,8 @@ export default function VisualDashboard({
             <SupplyGlyph kind="scan" />
           </span>
           <span>
-            <b>Consultar</b>
-            <small>Encontrar material</small>
+            <b>Buscar material</b>
+            <small>Por código, P12 ou nome</small>
           </span>
           <ChevronRight size={15} />
         </motion.button>
@@ -466,8 +466,8 @@ export default function VisualDashboard({
             <SupplyGlyph kind="delivery" />
           </span>
           <span>
-            <b>Receber</b>
-            <small>Registrar entrada</small>
+            <b>Registrar entrada</b>
+            <small>Lançamento manual</small>
           </span>
           <ChevronRight size={15} />
         </motion.button>
@@ -481,8 +481,8 @@ export default function VisualDashboard({
             <SupplyGlyph kind="count" />
           </span>
           <span>
-            <b>Conferir</b>
-            <small>Contagem física</small>
+            <b>Contar estoque</b>
+            <small>Atualizar saldo físico</small>
           </span>
           <ChevronRight size={15} />
         </motion.button>
@@ -540,7 +540,7 @@ export default function VisualDashboard({
       <section className="dashboard-bottom">
         <div className="visual-pendencies">
           <header>
-            <h2>Conferências pendentes</h2>
+            <h2>Materiais a conferir</h2>
             <button onClick={() => onNavigate("Materiais", "A conferir")}>
               Ver todas
               <ArrowUpRight size={13} />
@@ -560,12 +560,12 @@ export default function VisualDashboard({
               </span>
               <div className="small-diff">
                 <strong>
-                  {Number.isFinite(item.physical) &&
+                  {!item.physicalUncounted && Number.isFinite(item.physical) &&
                   Number.isFinite(item.system)
                     ? item.physical - item.system
                     : "—"}
                 </strong>
-                <small>diferença</small>
+                <small>{item.physicalUncounted ? "Físico não conferido" : "diferença"}</small>
               </div>
               <ChevronRight size={14} />
             </button>

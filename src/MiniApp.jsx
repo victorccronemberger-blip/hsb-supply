@@ -620,11 +620,11 @@ export default function MiniApp() {
                   </div>
                   <button
                     className="primary small"
-                    disabled={!can("inventory.write")}
-                    onClick={() => startPick("entry")}
+                    disabled={!can("receipts.import") && !can("inventory.write")}
+                    onClick={() => can("receipts.import") ? navigate("module/conference") : startPick("entry")}
                   >
-                    <Plus size={16} />
-                    <span>Nova entrada</span>
+                    {can("receipts.import") ? <ClipboardCheck size={16} /> : <Plus size={16} />}
+                    <span>{can("receipts.import") ? "Conferir espelho do dia" : "Registrar entrada"}</span>
                   </button>
                 </div>
                 {!snapshot.state.settings.confirmed && (
@@ -655,10 +655,7 @@ export default function MiniApp() {
                   }}
                   onEntry={() => startPick("entry")}
                   onCount={() => startPick("physical-count")}
-                  onSearch={() => {
-                    setCameraStatus("");
-                    setCamera(true);
-                  }}
+                  onSearch={() => { setFilter("Todos"); setSearch(""); navigate("materials"); }}
                 />
               </>
             ) : active === "materials" ? (
