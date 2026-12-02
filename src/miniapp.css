@@ -935,3 +935,6 @@ html {
 .module-context .subtle-button { min-height: 44px; white-space: normal; text-align: left; }
 
 .miniapp-root .app-update-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 6px 10px; }
+
+.conference-related { margin-bottom: 12px; color: #304c67; }
+.conference-related summary { cursor: pointer; min-height: 44px; padding: 10px 0; }

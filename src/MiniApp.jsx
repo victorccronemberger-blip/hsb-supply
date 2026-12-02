@@ -839,12 +839,9 @@ export default function MiniApp() {
                     <ArrowLeft size={20} />
                   </button>
                 </div>
-                <nav className="module-context" aria-label={moduleGroup?.[0] || "Funções relacionadas"}>
-                  <button type="button" className="subtle-button" onClick={() => setMenu(true)}>Todas as funções</button>
-                  {moduleGroup?.[1].filter((name) => name !== moduleName && can(modulePermission(name)))
-                    .map((name) => <button type="button" className="subtle-button" key={name}
-                      onClick={() => navigate("module/" + name)}>{modules[name][0]}</button>)}
-                </nav>
+                <RelatedModules group={moduleGroup} current={moduleName}
+                  canOpen={(name) => can(modulePermission(name))} navigate={navigate}
+                  showMenu={() => setMenu(true)} />
                 <LegacyModule key={moduleName} name={moduleName} />
               </>
             ) : (
@@ -1350,6 +1347,22 @@ function Sheet({ open, onOpenChange, title, children }) {
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+function RelatedModules({ group, current, canOpen, navigate, showMenu }) {
+  const links = (
+    <nav className="module-context" aria-label={group?.[0] || "Funções relacionadas"}>
+      <button type="button" className="subtle-button" onClick={showMenu}>Todas as funções</button>
+      {group?.[1].filter((name) => name !== current && canOpen(name)).map((name) =>
+        <button type="button" className="subtle-button" key={name}
+          onClick={() => navigate("module/" + name)}>{modules[name][0]}</button>)}
+    </nav>
+  );
+  return current === "conference" ? (
+    <details className="conference-related">
+      <summary>Outras funções de recebimento</summary>
+      {links}
+    </details>
+  ) : links;
 }
 function LegacyModule({ name }) {
   const frame = useRef(null);
