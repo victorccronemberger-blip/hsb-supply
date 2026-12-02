@@ -997,6 +997,18 @@ function conferenceCategory(r) {
     return "materiais";
   return "outros";
 }
+function conferenceNextPending() {
+  const pending = conferenceDraft?.recs.find((row) => row.confirmed === null);
+  if (!pending) return;
+  conferenceFilter = "todos";
+  conferenceQuery = "";
+  conferenceRefresh();
+  const input = document.querySelector(
+    `[data-conference-code="${CSS.escape(pending.code)}"] input[type=number]`,
+  );
+  input?.scrollIntoView({ block: "center" });
+  input?.focus({ preventScroll: true });
+}
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const q = norm(conferenceQuery.trim());
@@ -1007,7 +1019,7 @@ function conferenceRows() {
       (!q || norm(r.code + " " + r.name).includes(q)),
   );
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
-  return `<p class="conference-subcopy">Rascunho guardado nesta aba e neste aparelho. ${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span></div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end"><p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button></div>`;
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end"><p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button></div>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1052,6 +1064,7 @@ function conferenceUpdateProgress(code) {
   const selector = `[data-conference-code="${CSS.escape(code)}"]`;
   const row = current.querySelector(selector);
   const updated = rendered.content.querySelector(selector);
+  row.querySelector(".conference-item-status").textContent = updated.querySelector(".conference-item-status").textContent;
   row.querySelector("input[type=checkbox]").checked = updated.querySelector("input[type=checkbox]").checked;
   row.querySelector("input[type=number]").value = updated.querySelector("input[type=number]").value;
 }
@@ -1073,7 +1086,7 @@ async function conferenceLoad(input) {
     conferenceStore();
     conferenceFilter = "todos";
     conferenceQuery = "";
-    conferenceRefresh();
+    render();
     const unknown = data.unknown ? ` ${data.unknown} códigos sem cadastro. Quantidades positivas nesses códigos precisam de cadastro antes de concluir.` : "";
     conferenceMessage("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown);
   } catch (e) {
@@ -1224,12 +1237,17 @@ function openConferenceFile() {
 function conferenceView() {
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
-    <p>Selecione o espelho da manobra (.xlsx ou .xlsm) para começar a conferência.</p>
+    <ol class="conference-steps">
+      <li ${!conferenceDraft ? 'aria-current="step"' : ""}>Importar espelho</li>
+      <li ${conferenceDraft ? 'aria-current="step"' : ""}>Conferir itens</li>
+      <li>Finalizar e abrir relatório</li>
+    </ol>
+    <p>${conferenceDraft ? "Digite o que chegou ou marque Faltou. Use o progresso para localizar os pendentes." : "Escolha a planilha do dia (.xlsx ou .xlsm) para montar a checklist."}</p>
     <details><summary>Segunda manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
     </details>
-    <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">Importar espelho do dia</button>
+    <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}</button>
     <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
     <p id="conference-status" role="status" aria-live="polite">${esc(conferenceStatus)}</p>
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
