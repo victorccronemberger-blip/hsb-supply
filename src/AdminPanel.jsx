@@ -179,12 +179,24 @@ export default function AdminPanel({ currentUser, onUpdated }) {
     }
   }
   const role = roles.find((r) => r.id === draft?.cargo);
+  function navigateTabs(event) {
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (!keys.includes(event.key) || event.target.getAttribute("role") !== "tab") return;
+    event.preventDefault();
+    const next = event.key === "Home" ? "users" : event.key === "End" ? "roles" :
+      tab === "users" ? "roles" : "users";
+    const index = next === "users" ? 0 : 1;
+    const target = event.currentTarget.querySelectorAll('[role="tab"]')[index];
+    target?.click();
+    target?.focus();
+  }
   return (
     <section className="admin-panel">
-      <div className="admin-tabs" role="tablist" aria-label="Administração">
+      <div className="admin-tabs" role="tablist" aria-label="Administração" onKeyDown={navigateTabs}>
         <button
           role="tab"
           aria-selected={tab === "users"}
+          tabIndex={tab === "users" ? 0 : -1}
           onClick={() => {
             setTab("users");
             setSelected(null);
@@ -196,6 +208,7 @@ export default function AdminPanel({ currentUser, onUpdated }) {
         <button
           role="tab"
           aria-selected={tab === "roles"}
+          tabIndex={tab === "roles" ? 0 : -1}
           onClick={() => {
             setTab("roles");
             setSelected(null);
