@@ -2136,7 +2136,7 @@ function batchView() {
       "Lançamento em lote",
       "Baixe o modelo, preencha os códigos e use Validar lançamento para revisar antes de salvar.",
     ) +
-    `<div class="notice info">Carregue o modelo Excel preenchido ou cole as linhas abaixo. Use exclusivamente o código de material (não P12). Os valores do lote são saldos finais de conferência. Campo vazio mantém o valor anterior; zero registra saldo zerado. Repetir a mesma quantidade registra nova confirmação.</div><div class="panel"><div class="actions"><input class="file" id="batch-upload" type="file" accept=".xlsx" onchange="loadBatchWorkbook(this)"><button class="btn" onclick="document.getElementById('batch-upload').click()">Carregar modelo preenchido</button><button class="btn" onclick="batchTemplate(false)">Modelo Excel vazio</button><button class="btn" onclick="batchTemplate(true)">Modelo com fila de validação</button></div><div class="formgrid"><label>Data de referência<input id="batchdate" type="date" value="${esc(p?.date || day())}" max="${day()}"></label></div><label class="settinglabel" for="batchtext">Cole colunas: Código | Sistêmico | Físico | Consumo semanal | Monitorar</label><textarea id="batchtext" rows="9" placeholder="Código&#9;Sistêmico&#9;Físico&#9;Consumo semanal&#9;Monitorar" oninput="batchPending=null;$('batchpreview').innerHTML=''">${esc(p?.raw || "")}</textarea><div class="actions" style="margin-top:12px"><button class="btn primary" onclick="previewBatch()">Validar lançamento</button><button class="btn" onclick="batchPending=null;render()">Limpar</button></div><p>Use tabulação (cópia do Excel) ou ponto e vírgula. Quantidades com vírgula decimal são aceitas; não use separador de milhar. Monitorar: Sim, Não ou Auto.</p></div><div id="batchpreview">${p ? batchPreview(p) : ""}</div>`
+    `<div class="notice info">Use o código do material. Informe o saldo final de cada item. Deixe um campo vazio para manter o valor atual ou digite zero para zerar o saldo.</div><div class="panel"><h2>1. Adicione os materiais</h2><div class="actions"><input class="file" id="batch-upload" type="file" accept=".xlsx" onchange="loadBatchWorkbook(this)"><button class="btn" onclick="document.getElementById('batch-upload').click()">Carregar planilha preenchida</button><button class="btn" onclick="batchTemplate(false)">Baixar modelo Excel</button><button class="btn" onclick="batchTemplate(true)">Baixar modelo com pendências</button></div><div class="formgrid"><label>Data de referência<input id="batchdate" onchange="invalidateBatchPreview()" type="date" value="${esc(p?.date || day())}" max="${day()}"></label></div><label class="settinglabel" for="batchtext">Cole colunas: Código | Sistêmico | Físico | Consumo semanal | Monitorar</label><textarea id="batchtext" rows="9" placeholder="Código&#9;Sistêmico&#9;Físico&#9;Consumo semanal&#9;Monitorar" oninput="invalidateBatchPreview()">${esc(p?.raw || "")}</textarea><div class="actions" style="margin-top:12px"><button class="btn primary" onclick="previewBatch()">Revisar antes de salvar</button><button class="btn" onclick="batchPending=null;render()">Limpar</button></div><p>Use tabulação (cópia do Excel) ou ponto e vírgula. Quantidades com vírgula decimal são aceitas; não use separador de milhar. Monitorar: Sim, Não ou Auto.</p></div><div id="batchpreview" aria-live="polite">${p ? batchPreview(p) : ""}</div>`
   );
 }
 function batchTemplate(queue) {
@@ -2222,7 +2222,7 @@ function parseBatch(raw, date) {
   return updates;
 }
 function batchPreview(p) {
-  return `<div class="panel" style="margin-top:16px"><h2>Prévia · ${p.updates.length} códigos</h2><p>Referência: ${br(p.date)}. Todos os registros foram validados. As linhas sem alteração não serão processadas.</p>${table(
+  return `<div class="panel" style="margin-top:16px"><h2>2. Revise ${p.updates.length} códigos</h2><p>Data de referência: ${br(p.date)}. ${p.updates.length > 20 ? "A prévia mostra os primeiros 20 códigos. A confirmação grava todos os códigos validados." : "Confira os valores antes de gravar."}</p>${table(
     [
       "Código",
       "Descrição",
@@ -2240,6 +2240,10 @@ function batchPreview(p) {
       .join(""),
   )}<div class="actions" style="margin-top:12px"><button class="btn primary" onclick="commitBatch()">Confirmar ${p.updates.length} alterações</button></div></div>`;
 }
+function invalidateBatchPreview() {
+  if (batchPending) $("batchpreview").textContent = "Dados alterados. Revise novamente antes de salvar.";
+  batchPending = null;
+}
 function previewBatch() {
   let raw = $("batchtext").value,
     date = $("batchdate").value;
@@ -2252,7 +2256,8 @@ function previewBatch() {
       `<div class="notice" style="white-space:pre-wrap;margin-top:16px">${esc(e.message)}</div>`;
   }
 }
-function commitBatch() {
+async function commitBatch() {
+  if (dirty) return;
   if (failed) {
     toast("Recarregue o estoque antes de fazer novos lançamentos.");
     return;
@@ -2308,10 +2313,16 @@ function commitBatch() {
         }),
       });
     }
-    batchPending = null;
-    save();
-    render();
-    toast(`${updates.length} códigos atualizados. Exporte backup ao encerrar.`);
+    await save().then((saved) => {
+      if (current !== "batch") return;
+      if (!saved) {
+        $("batchpreview").textContent = "O servidor não confirmou a gravação. Confira a sincronização.";
+        return;
+      }
+      batchPending = null;
+      render();
+      $("batchpreview").textContent = `${updates.length} códigos atualizados com sucesso.`;
+    });
   } catch (e) {
     toast(e.message);
   }
