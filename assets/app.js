@@ -1284,7 +1284,23 @@ function closeArchivedMirror() {
   render();
   document.querySelector(".conference-upload")?.focus({ preventScroll: true });
 }
+function recoverSavedConference() {
+  if (!conferenceDraft?.recs.length || dirty || failed) return;
+  const receipts = new Map(activeReceipts().map((row) => [receiptIdentity(row), row]));
+  const first = receipts.get(receiptIdentity(conferenceDraft.recs[0]));
+  if (!first?.conference || !first.loaded) return;
+  const saved = conferenceDraft.recs.every((row) => {
+    const persisted = receipts.get(receiptIdentity(row));
+    return row.confirmed !== null && persisted?.conference &&
+      persisted.loaded === first.loaded && receiptKey(persisted) === receiptKey(row);
+  });
+  if (!saved) return;
+  conferenceDraft = null;
+  conferenceStore();
+  conferenceStatus = "Esta conferência já foi salva. Você pode consultar o resultado abaixo.";
+}
 function conferenceView() {
+  recoverSavedConference();
   const archiveNotice = conferenceDraft ? receiptBeforeReset(conferenceDraft.date) : "";
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
