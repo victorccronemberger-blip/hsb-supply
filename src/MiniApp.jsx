@@ -642,7 +642,7 @@ export default function MiniApp() {
                     onClick={() => can("receipts.import") ? navigate("module/conference") : startPick("entry")}
                   >
                     {can("receipts.import") ? <ClipboardCheck size={16} /> : <Plus size={16} />}
-                    <span>{can("receipts.import") ? "Conferir espelho do dia" : "Registrar entrada"}</span>
+                    <span>{can("receipts.import") ? "Importar espelho do dia" : "Registrar entrada"}</span>
                   </button>
                 </div>
                 {!snapshot.state.settings.confirmed && (
