@@ -131,6 +131,7 @@ export default function MiniApp() {
     [menu, setMenu] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
     [search, setSearch] = useState(""),
+    [historySearch, setHistorySearch] = useState(""),
     [limit, setLimit] = useState(30),
     [filter, setFilter] = useState("Todos"),
     [pick, setPick] = useState(null),
@@ -742,7 +743,13 @@ export default function MiniApp() {
                     </p>
                   </div>
                 </div>
-                {(active === "history"
+                <label className="search-field module-search">
+                  Buscar no histórico
+                  <input type="search" value={historySearch} placeholder="Código, nome ou operação"
+                    onChange={(e) => { setHistorySearch(e.target.value); setLimit(30); }} />
+                </label>
+                {(() => {
+                  const rows = active === "history"
                   ? activities
                   : receipts.map((row) => ({
                       title: row.name,
@@ -763,8 +770,14 @@ export default function MiniApp() {
                         fmt(row.confirmed),
                       type: "entry",
                     }))
-                )
-                  .slice(0, limit)
+                ;
+                  const term = normalize(historySearch).trim();
+                  const found = rows.filter((row) =>
+                    normalize([row.code, row.title, row.name, row.time, row.by].join(" ")).includes(term));
+                  return <>
+                    <p className="mini-subcopy" role="status">{fmt(found.length)} registros encontrados</p>
+                    {found.length === 0 && <p className="empty">{term ? "Tente buscar por outro termo." : "Os lançamentos confirmados aparecem aqui."}</p>}
+                    {found.slice(0, limit)
                   .map((row, i) => (
                     <details className="mini-history-row" key={i}>
                       <summary>
@@ -784,18 +797,13 @@ export default function MiniApp() {
                         <strong>{row.value}</strong>
                         <ChevronRight size={14} />
                       </summary>
-                      <p>{row.detail || row.source}</p>
+                      <p>{row.code && <>Código {row.code}<br /></>}{row.detail || row.source}</p>
                     </details>
                   ))}
-                {limit <
-                  (active === "history" ? activities : receipts).length && (
-                  <button
-                    className="subtle-button full"
-                    onClick={() => setLimit((n) => n + 30)}
-                  >
-                    Mostrar mais
-                  </button>
-                )}
+                    {limit < found.length && <button className="subtle-button full"
+                      onClick={() => setLimit((n) => n + 30)}>Mostrar mais</button>}
+                  </>;
+                })()}
               </>
             ) : moduleName &&
               modules[moduleName] &&

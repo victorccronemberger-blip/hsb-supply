@@ -179,6 +179,14 @@ export function activityRows(state) {
       try {
         detail = JSON.parse(event.detail);
       } catch {}
+      const balances = [["s", "Sistêmico"], ["f", "Físico"]].flatMap(([key, label]) => {
+        if (!detail?.antes || !detail?.depois || detail.antes[key] === detail.depois[key]) return [];
+        const format = (n) => Number.isFinite(n) ? n.toLocaleString("pt-BR") : "Sem saldo informado";
+        return [`${label}: ${format(detail.antes[key])} → ${format(detail.depois[key])}`];
+      });
+      const readable = balances.length ? balances.join(" · ") :
+        detail?.recebido === 0 ? "Nenhuma unidade recebida." :
+        event.detail?.trim().startsWith("{") ? "Registro de " + event.action.toLowerCase() : event.detail;
       return {
         title: event.action,
         name: names.get(event.code) || event.code || "Configuração",
@@ -191,7 +199,7 @@ export function activityRows(state) {
         by: event.actor
           ? event.actor.nome + " · " + event.actor.matricula
           : null,
-        detail: event.detail,
+        detail: readable,
       };
     });
 }
