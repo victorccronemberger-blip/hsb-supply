@@ -1236,14 +1236,20 @@ function conferenceMessage(message) {
   conferenceStatus = message;
   if ($("conference-status")) $("conference-status").textContent = message;
 }
+function savedConferences() {
+  const receipts = (dirty || failed ? lastConfirmed : state).receipts;
+  const reports = new Map();
+  for (const row of receipts) {
+    if (!row.conference || !row.loaded) continue;
+    const event = row.event || "principal";
+    const key = JSON.stringify([row.day, event, row.loaded]);
+    if (!reports.has(key)) reports.set(key, { date: row.day, file: row.file, event, recs: [], saved: true });
+    reports.get(key).recs.push(row);
+  }
+  return [...reports.values()].reverse();
+}
 function latestConference() {
-  const confirmedReceipts = (dirty || failed ? lastConfirmed : state).receipts;
-  const last = confirmedReceipts.findLast((row) => row.conference);
-  if (!last) return null;
-  const recs = confirmedReceipts.filter((row) =>
-    row.conference && row.loaded === last.loaded && row.day === last.day &&
-    (row.event || "principal") === (last.event || "principal"));
-  return { date: last.day, file: last.file, recs, saved: true };
+  return savedConferences()[0];
 }
 function conferenceReport() {
   const report = latestConference();
@@ -1261,8 +1267,8 @@ function conferenceReport() {
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <div class="actions"><button class="btn primary" onclick="openConferenceNS()">Abrir relatório NS e lista crítica</button></div></section>`;
 }
-function openConferenceNS() {
-  const report = latestConference();
+function openConferenceNS(index = 0) {
+  const report = savedConferences()[index];
   if (!report) return;
   navigate("email");
   emailPartial = true;
@@ -2785,12 +2791,20 @@ function emailCommit() {
 }
 function emailView() {
   let p = emailDraft;
+  const saved = savedConferences();
+  const picker = saved.length > 1
+    ? `<div class="actions"><label>Conferência gravada
+        <select id="ns-conference-picker">${saved.map((report, index) =>
+          `<option value="${index}" ${p?.saved && p.recs[0]?.loaded === report.recs[0]?.loaded && p.event === report.event ? "selected" : ""}>${br(report.date)} · ${esc(report.event)} · ${esc(report.file)}</option>`).join("")}</select>
+      </label><button type="button" class="btn" onclick="openConferenceNS(Number($('ns-conference-picker').value))">Abrir conferência escolhida</button></div>`
+    : "";
+
   return (
     heading(
       "07 / Comunicação",
       "Preparar e-mail NS",
       "Prepare o relatório de faltas e parciais com a lista crítica para copiar ou baixar.",
-      latestConference() ? '<button class="btn primary" onclick="openConferenceNS()">Usar última conferência</button>' : "",
+      (saved.length ? '<button class="btn primary" onclick="openConferenceNS()">Usar última conferência</button>' : "") + picker,
     ) +
     `<div class="drop hideprint" id="email-drop"><p>Arquivo .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Carregar espelho para o NS"}</button>${emailError ? `<p class="redtext" role="alert">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></details>` +
     (p
