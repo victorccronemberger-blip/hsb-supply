@@ -794,7 +794,22 @@ export default function MiniApp() {
                     normalize([row.code, row.title, row.name, row.time, row.by].join(" ")).includes(term));
                   return <>
                     <p className="mini-subcopy" role="status">{fmt(found.length)} registros encontrados</p>
-                    {found.length === 0 && <p className="empty">{term ? "Tente buscar por outro termo." : "Os lançamentos confirmados aparecem aqui."}</p>}
+                    {found.length === 0 && (
+                      <section className="empty history-empty">
+                        <h2>{term ? "Nenhum resultado para esta busca" :
+                          active === "receipts" ? "Nenhum recebimento registrado" : "Nenhuma movimentação registrada"}</h2>
+                        <p>{term ? "Você pode limpar a busca para voltar à lista completa." :
+                          active === "receipts" ? "Importe o espelho e finalize a conferência para registrar o que chegou." :
+                          "Os lançamentos confirmados aparecem aqui."}</p>
+                        {term ? (
+                          <button type="button" className="subtle-button" onClick={() => setHistorySearch("")}>Limpar busca</button>
+                        ) : active === "receipts" && can("receipts.import") && (
+                          <button type="button" className="primary" onClick={() => navigate("module/conference")}>
+                            Importar espelho do dia
+                          </button>
+                        )}
+                      </section>
+                    )}
                     {found.slice(0, limit)
                   .map((row, i) => (
                     <details className="mini-history-row" key={i}>
