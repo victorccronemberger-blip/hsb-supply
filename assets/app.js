@@ -2793,9 +2793,9 @@ function emailView() {
   let p = emailDraft;
   const saved = savedConferences();
   const picker = saved.length > 1
-    ? `<div class="actions"><label>Conferência gravada
+    ? `<div class="actions ns-conference-actions"><label>Conferência gravada
         <select id="ns-conference-picker">${saved.map((report, index) =>
-          `<option value="${index}" ${p?.saved && p.recs[0]?.loaded === report.recs[0]?.loaded && p.event === report.event ? "selected" : ""}>${br(report.date)} · ${esc(report.event)} · ${esc(report.file)}</option>`).join("")}</select>
+          `<option value="${index}" ${p?.saved && p.recs[0]?.loaded === report.recs[0]?.loaded && p.event === report.event ? "selected" : ""}>${br(report.date)} · ${esc(report.event)}</option>`).join("")}</select>
       </label><button type="button" class="btn" onclick="openConferenceNS(Number($('ns-conference-picker').value))">Abrir conferência escolhida</button></div>`
     : "";
 
