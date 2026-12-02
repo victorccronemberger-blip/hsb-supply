@@ -1272,21 +1272,22 @@ function openConferenceFile() {
   $("conference-file")?.click();
 }
 function conferenceView() {
+  const archiveNotice = conferenceDraft ? receiptBeforeReset(conferenceDraft.date) : "";
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
-    <ol class="conference-steps">
+    ${archiveNotice ? '<strong>Consulta de espelho antigo</strong>' : `<ol class="conference-steps">
       <li ${!conferenceDraft ? 'aria-current="step"' : ""}>Importar espelho</li>
       <li ${conferenceDraft ? 'aria-current="step"' : ""}>Conferir itens</li>
       <li>Finalizar e abrir relatório</li>
     </ol>
-    <p>${conferenceDraft ? "Digite o que chegou ou marque Faltou. Use o progresso para localizar os pendentes." : "Escolha a planilha do dia (.xlsx ou .xlsm) para montar a checklist."}</p>
+    <p>${conferenceDraft ? "Digite o que chegou ou marque Faltou. Use o progresso para localizar os pendentes." : "Escolha a planilha do dia (.xlsx ou .xlsm) para montar a checklist."}</p>`}
     <details><summary>Segunda manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
     </details>
     <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}</button>
     <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
-    <p id="conference-status" role="status" aria-live="polite">${esc(conferenceStatus)}</p>
+    <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
 }
 function importView() {
