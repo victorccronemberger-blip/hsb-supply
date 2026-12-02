@@ -462,7 +462,7 @@ export default function MiniApp() {
               ["home", "Início", LayoutGrid],
               ["materials", "Materiais", Package],
               ["scan", "Ler etiqueta", ScanLine],
-              ["receive", "Receber", ArrowDownToLine],
+              can("receipts.import") ? ["module/conference", "Conferência", ClipboardCheck] : ["receive", "Receber", ArrowDownToLine],
               ["more", "Mais", MoreHorizontal],
             ].map(([name, label, Icon]) => (
               <button
@@ -1284,7 +1284,7 @@ function LegacyModule({ name }) {
         key={name}
         title={modules[name][0]}
         src={
-          "/operacao/?embed=1&view=" + (name === "conference" ? "import" : name)
+          "/operacao/?embed=1&view=" + name
         }
         style={{ height }}
         onLoad={() => setReady(true)}
