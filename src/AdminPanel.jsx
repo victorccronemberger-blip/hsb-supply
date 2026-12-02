@@ -499,8 +499,14 @@ export default function AdminPanel({ currentUser, onUpdated }) {
             ) : !users.length ? (
               <div className="admin-empty">
                 <Users size={36} />
-                <h3>Nenhum cadastro nesta situação</h3>
-                <p>As solicitações aparecerão aqui para avaliação.</p>
+                <h3>{query.trim() ? "Nenhum cadastro encontrado" : status === "pending" ? "Nenhum cadastro aguardando aprovação" : "Nenhum cadastro nesta situação"}</h3>
+                <p>{query.trim() ? "Confira o nome ou a matrícula e tente novamente." : status === "pending" ? "Novas solicitações de acesso aparecerão aqui." : "Escolha outra situação para consultar os cadastros."}</p>
+                {(status || query) && (
+                  <button type="button" className="subtle-button"
+                    onClick={() => { setStatus(""); setQuery(""); setOffset(0); }}>
+                    Ver todos os cadastros
+                  </button>
+                )}
               </div>
             ) : (
               <div className="admin-user-list">
@@ -531,6 +537,7 @@ export default function AdminPanel({ currentUser, onUpdated }) {
                 ))}
               </div>
             )}
+            {total > 50 && (
             <div className="admin-pagination">
               <button
                 className="subtle-button"
@@ -551,6 +558,7 @@ export default function AdminPanel({ currentUser, onUpdated }) {
                 Próximos
               </button>
             </div>
+            )}
           </>
         )
       ) : (
