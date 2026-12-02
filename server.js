@@ -76,6 +76,9 @@ function applyChanges(state, delta, actor) {
   const at = new Date().toISOString();
   const byCode = new Map(state.items.map((item) => [item.code, item]));
   const plan = planReceipts(state.items, state.receipts, delta.receipts, at);
+  if (plan.receipts.some((row) => row.conference === true && row.confirmed > 0 &&
+      (row.credited.s !== row.confirmed || row.credited.f !== row.confirmed)))
+    throw Error("A conferência exige crédito integral nos dois saldos.");
   if (plan.receipts.length !== delta.receipts.length)
     throw Error("Recebimento já importado.");
   const seen = new Set();

@@ -104,6 +104,7 @@ export function validBackup(v) {
           ].every((k) => text(r[k])) &&
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
           ts(r.loaded) &&
+          (r.conference === undefined || r.conference === true) &&
           (r.event === undefined ||
             (typeof r.event === "string" &&
               /^[A-Za-z0-9_-]{1,40}$/.test(r.event))) &&
