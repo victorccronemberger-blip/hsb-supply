@@ -764,6 +764,8 @@
         .conference-report .btn { width: 100%; white-space: normal; }
       }
       .row-actions { display: none; }
+      .mini-embedded .content > .heading :is(h1, .eyebrow) { display: none; }
+      .mini-embedded .content > .heading .actions:empty { display: none; }
       @media screen and (max-width: 800px) {
         .tablewrap table[data-mobile] { display: block; min-width: 0; }
         .tablewrap table[data-mobile] thead {
