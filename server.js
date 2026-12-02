@@ -6,7 +6,7 @@ import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
-import { planReceipts } from "./public/receipt-rules.js";
+import { planReceipts, receiptResetDay } from "./public/receipt-rules.js";
 import { applyMovement } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
 
@@ -75,6 +75,9 @@ function applyChanges(state, delta, actor) {
     throw Error("Lançamento incompleto.");
   const at = new Date().toISOString();
   const byCode = new Map(state.items.map((item) => [item.code, item]));
+  const resetDay = receiptResetDay(state.audit);
+  if (resetDay && delta.receipts.some((row) => row?.day < resetDay))
+    throw Error("Espelho anterior ao reinício do estoque.");
   const plan = planReceipts(state.items, state.receipts, delta.receipts, at);
   if (plan.receipts.some((row) => row.conference === true && row.confirmed > 0 &&
       (row.credited.s !== row.confirmed || row.credited.f !== row.confirmed)))
