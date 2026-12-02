@@ -281,7 +281,7 @@ export default function MiniApp() {
   const active = selected ? "materials" : route;
   const matches = useMemo(() => {
     const q = normalize(search.trim());
-    return rows.filter((row) => {
+    const found = rows.filter((row) => {
       const match = q.startsWith("cod:")
         ? row.id === q.slice(4).trim()
         : q.startsWith("p12:")
@@ -300,6 +300,9 @@ export default function MiniApp() {
             row.system !== row.physical))
       );
     });
+    if (!q || q.includes(":")) return found;
+    const rank = (row) => normalize(row.id) === q ? 0 : normalize(row.p12) === q ? 1 : 2;
+    return found.sort((left, right) => rank(left) - rank(right));
   }, [rows, search, filter]);
   function navigate(next) {
     setMenu(false);
@@ -1022,12 +1025,17 @@ export default function MiniApp() {
             <input
               autoFocus
               type="search"
-              aria-label="Buscar para lançamento"
+              aria-label={pick === "lookup" ? "Buscar material" : "Buscar para lançamento"}
               placeholder="Código, P12 ou descrição"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </label>
+          <p className="mini-subcopy" role="status">
+            {search.trim() ? `${fmt(matches.length)} materiais encontrados` : "Digite um código, P12 ou nome para localizar um material."}
+          </p>
+          {search.trim() && matches.length === 0 &&
+            <p className="empty">Confira o código da etiqueta ou busque pelo nome do material.</p>}
           <div className="picker-results">
             {matches.slice(0, 30).map((row) => (
               <MaterialCard
@@ -1043,7 +1051,7 @@ export default function MiniApp() {
             ))}
           </div>
           <p className="mini-subcopy">
-            Use cod: ou p12: para buscar pelo identificador exato.
+            Para buscar só pelo código, digite cod: antes do número. Para buscar só pelo P12, use p12:.
           </p>
         </Sheet>
         <Sheet
