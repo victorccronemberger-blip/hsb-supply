@@ -1038,16 +1038,25 @@ function visibleConferenceRows() {
 function conferenceSummary(done, readOnly) {
   return `<div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${readOnly ? "<strong>Somente consulta</strong>" : done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div>`;
 }
+function conferenceBlockReason(draft) {
+  if (!draft) return "";
+  const old = receiptBeforeReset(draft.date);
+  if (old) return old;
+  const registered = new Set(activeReceipts().map(receiptIdentity));
+  if (draft.recs.some((row) => registered.has(receiptIdentity(row))))
+    return "Já existe recebimento para um item desta data e manobra. Se for outra entrega, escolha outro identificador em Segunda manobra do mesmo dia e importe de novo.";
+  return "";
+}
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const rows = visibleConferenceRows();
-  const readOnly = Boolean(receiptBeforeReset(conferenceDraft.date));
+  const readOnly = Boolean(conferenceBlockReason(conferenceDraft));
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
   return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p>${conferenceSummary(done, readOnly)}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar um recebimento, carregue um espelho da data do reinício ou posterior.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1122,7 +1131,7 @@ async function conferenceLoad(input) {
     conferenceQuery = "";
     render();
     const unknown = data.unknown ? ` ${data.unknown} códigos sem cadastro. Quantidades positivas nesses códigos precisam de cadastro antes de concluir.` : "";
-    conferenceMessage(receiptBeforeReset(data.date) || ("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown));
+    conferenceMessage(conferenceBlockReason(data) || ("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown));
   } catch (e) {
     conferenceMessage("Não foi possível ler a planilha. " + e.message);
   } finally {
@@ -1150,20 +1159,12 @@ async function conferenceFinish() {
     toast("Confira todos os itens antes de finalizar.");
     return;
   }
-  const oldMirror = receiptBeforeReset(conferenceDraft.date);
-  if (oldMirror) {
-    conferenceMessage(oldMirror);
+  const blockedReason = conferenceBlockReason(conferenceDraft);
+  if (blockedReason) {
+    conferenceMessage(blockedReason);
     return;
   }
   const recs = conferenceDraft.recs;
-  const latest = new Map(activeReceipts().map((r) => [receiptIdentity(r), r]));
-  const duplicates = recs.filter((r) => latest.has(receiptIdentity(r)));
-  if (duplicates.length) {
-    toast(
-      "Já existe registro para esta data e manobra. Para outra manobra, escolha um identificador diferente antes de selecionar a planilha.",
-    );
-    return;
-  }
   const priorManual = state.audit.filter(
     (a) =>
       a.action === "Entrada manual" &&
@@ -1279,8 +1280,8 @@ function openConferenceFile() {
   if (current !== "conference") navigate("conference");
   $("conference-file")?.click();
 }
-function closeArchivedMirror() {
-  if (!conferenceDraft || !receiptBeforeReset(conferenceDraft.date)) return;
+function closeConsultedMirror() {
+  if (!conferenceBlockReason(conferenceDraft)) return;
   conferenceDraft = null;
   conferenceFilter = "todos";
   conferenceStatusFilter = "todos";
@@ -1307,10 +1308,11 @@ function recoverSavedConference() {
 }
 function conferenceView() {
   recoverSavedConference();
-  const archiveNotice = conferenceDraft ? receiptBeforeReset(conferenceDraft.date) : "";
+  const archiveNotice = conferenceBlockReason(conferenceDraft);
+  const title = conferenceDraft && receiptBeforeReset(conferenceDraft.date) ? "Consulta de espelho antigo" : "Consulta de manobra já registrada";
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
-    ${archiveNotice ? '<strong>Consulta de espelho antigo</strong>' : `<ol class="conference-steps">
+    ${archiveNotice ? `<strong>${title}</strong>` : `<ol class="conference-steps">
       <li ${!conferenceDraft ? 'aria-current="step"' : ""}>Importar espelho</li>
       <li ${conferenceDraft ? 'aria-current="step"' : ""}>Conferir itens</li>
       <li>Finalizar e abrir relatório</li>
@@ -1322,7 +1324,7 @@ function conferenceView() {
     </details>
     <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}</button>
     <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
-    ${archiveNotice ? '<button type="button" class="btn" onclick="closeArchivedMirror()">Fechar consulta</button>' : ""}
+    ${archiveNotice ? '<button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>' : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
