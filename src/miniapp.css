@@ -938,3 +938,8 @@ html {
 
 .conference-related { margin-bottom: 12px; color: #304c67; }
 .conference-related summary { cursor: pointer; min-height: 44px; padding: 10px 0; }
+
+@media (max-width: 360px) {
+  .miniapp-root .workspace-heading:has(.primary.small) { flex-wrap: wrap; }
+  .miniapp-root .workspace-heading .primary.small { width: 100%; justify-content: center; }
+}

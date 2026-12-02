@@ -1377,12 +1377,12 @@ function RelatedModules({ group, current, canOpen, navigate, showMenu }) {
           onClick={() => navigate(moduleRoute(name))}>{modules[name][0]}</button>)}
     </nav>
   );
-  return current === "conference" ? (
+  return (
     <details className="conference-related">
-      <summary>Outras funções de recebimento</summary>
+      <summary>{current === "conference" ? "Outras funções de recebimento" : "Funções relacionadas"}</summary>
       {links}
     </details>
-  ) : links;
+  );
 }
 function LegacyModule({ name }) {
   const frame = useRef(null);
