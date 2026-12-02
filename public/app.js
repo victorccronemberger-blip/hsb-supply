@@ -1002,12 +1002,12 @@ function conferenceCategory(r) {
   return "outros";
 }
 function conferenceNextPending() {
-  const pending = conferenceDraft?.recs.find((row) => row.confirmed === null);
-  if (!pending) return;
-  conferenceFilter = "todos";
-  conferenceStatusFilter = "todos";
-  conferenceQuery = "";
-  conferenceRefresh();
+  const pending = visibleConferenceRows().find((row) => row.confirmed === null);
+  if (!pending) {
+    $("conference-next-message").textContent = "Nenhum pendente nesta seleção. Altere os filtros para ver outros itens.";
+    return;
+  }
+  $("conference-next-message").textContent = "";
   const input = document.querySelector(
     `[data-conference-code="${CSS.escape(pending.code)}"] input[type=number]`,
   );
@@ -1019,17 +1019,21 @@ function matchesConferenceStatus(row) {
     (conferenceStatusFilter === "pendentes" && row.confirmed === null) ||
     (conferenceStatusFilter === "faltas" && row.confirmed === 0);
 }
-function conferenceRows() {
-  if (!conferenceDraft) return "";
+function visibleConferenceRows() {
+  if (!conferenceDraft) return [];
   const q = norm(conferenceQuery.trim());
-  const rows = conferenceDraft.recs.filter(
+  return conferenceDraft.recs.filter(
     (r) =>
       (conferenceFilter === "todos" ||
         conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
       (!q || norm(r.code + " " + r.name).includes(q)),
   );
+}
+function conferenceRows() {
+  if (!conferenceDraft) return "";
+  const rows = visibleConferenceRows();
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
