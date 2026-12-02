@@ -930,3 +930,6 @@ html {
 .module-menu-group button div { min-width: 0; }
 .module-menu-group small { display: block; color: #4e657c; font-size: 12px; margin-top: 3px; }
 .module-purpose { color: #4e657c; margin: 5px 0 0; font-size: 14px; }
+
+.module-context { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.module-context .subtle-button { min-height: 44px; white-space: normal; text-align: left; }

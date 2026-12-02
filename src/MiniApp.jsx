@@ -404,6 +404,9 @@ export default function MiniApp() {
   }
   const editing = editor ? rows.find((row) => row.id === editor.code) : null;
   const moduleName = route.startsWith("module/") ? route.slice(7) : null;
+  const moduleGroup = moduleGroups.find(([, names]) => names.includes(moduleName));
+  const restrictedModule = moduleName && Object.hasOwn(modules, moduleName) &&
+    !can(modulePermission(moduleName));
   if (authRequired) return <Login onLogin={() => refresh()} />;
   if (snapshot?.account?.user?.mustChangePassword)
     return (
@@ -821,11 +824,20 @@ export default function MiniApp() {
                     <ArrowLeft size={20} />
                   </button>
                 </div>
-                <LegacyModule name={moduleName} />
+                <nav className="module-context" aria-label={moduleGroup?.[0] || "Funções relacionadas"}>
+                  <button type="button" className="subtle-button" onClick={() => setMenu(true)}>Todas as funções</button>
+                  {moduleGroup?.[1].filter((name) => name !== moduleName && can(modulePermission(name)))
+                    .map((name) => <button type="button" className="subtle-button" key={name}
+                      onClick={() => navigate("module/" + name)}>{modules[name][0]}</button>)}
+                </nav>
+                <LegacyModule key={moduleName} name={moduleName} />
               </>
             ) : (
               <div className="empty">
-                <h1>Página não encontrada</h1>
+                <h1>{restrictedModule ? "Acesso restrito" : "Página não encontrada"}</h1>
+                <p>{restrictedModule ? "Sua conta não tem acesso a esta função. Veja o que está disponível no menu." :
+                  "O endereço pode ter mudado. Encontre a função pelo menu do Cyara."}</p>
+                <button className="subtle-button" onClick={() => setMenu(true)}>Ver funções</button>
                 <button className="primary" onClick={() => navigate("home")}>
                   Ir para o início
                 </button>
@@ -1315,6 +1327,7 @@ function Sheet({ open, onOpenChange, title, children }) {
   );
 }
 function LegacyModule({ name }) {
+  const frame = useRef(null);
   const [height, setHeight] = useState(900),
     [ready, setReady] = useState(false);
   useEffect(() => {
@@ -1322,7 +1335,8 @@ function LegacyModule({ name }) {
     const listener = (e) => {
       if (
         e.origin === location.origin &&
-        e.data?.type === "cyara:module-height"
+        e.source === frame.current?.contentWindow &&
+        e.data?.type === "cyara:module-height" && Number.isFinite(e.data.height)
       )
         setHeight(Math.max(500, Math.min(e.data.height, 20000)));
     };
@@ -1338,6 +1352,7 @@ function LegacyModule({ name }) {
         </div>
       )}
       <iframe
+        ref={frame}
         key={name}
         title={modules[name][0]}
         src={
