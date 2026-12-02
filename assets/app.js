@@ -906,20 +906,20 @@ async function readManobra(file, event = "principal", conference = false) {
     }
     rs.set(Number(r.getAttribute("r")), row);
   }
-  let head = rs.get(8) || {};
-  if (
-    !["codigo", "descricao", "saldo", "qtd.", "confirmacao"].every(
-      (s, i) => (conference && (i === 2 || i === 4)) || norm(head[["C", "D", "E", "F", "K"][i]]).trim().replace(/\.$/, "") === s.replace(/\.$/, ""),
-    )
-  )
-    throw Error(
-      "Cabeçalhos diferentes do espelho HSB (linha 8). Importação cancelada.",
-    );
+  const head = rs.get(8) || {};
+  const required = [["C", "Código"], ["D", "Descrição"], ["F", "Qtd."]];
+  if (!conference) required.push(["E", "Saldo"], ["K", "Confirmação"]);
+  const missingHeaders = required.filter(([column, label]) =>
+    norm(head[column]).trim().replace(/\.$/, "") !== norm(label).replace(/\.$/, ""));
+  if (missingHeaders.length) {
+    const fields = missingHeaders.map(([column, label]) => `${label} (${column}8)`).join(", ");
+    throw Error(`Confira os cabeçalhos da aba Manobra: ${fields}.`);
+  }
   if (!["hsb", "slo", "almoxarifado - slo"].includes(norm(rs.get(5)?.F).trim()))
     throw Error("Unidade diferente de HSB/SLO. Confira a célula F5.");
   let date = excelDate(rs.get(4)?.F);
   if (!validDay(date))
-    throw Error("Data do espelho ausente, inválida ou futura.");
+    throw Error("Confira a data na célula F4 da aba Manobra. Use uma data válida até hoje.");
   let recs = [],
     unknown = 0,
     missing = 0,
