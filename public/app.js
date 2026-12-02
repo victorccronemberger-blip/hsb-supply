@@ -1271,6 +1271,17 @@ function openConferenceFile() {
   if (current !== "conference") navigate("conference");
   $("conference-file")?.click();
 }
+function closeArchivedMirror() {
+  if (!conferenceDraft || !receiptBeforeReset(conferenceDraft.date)) return;
+  conferenceDraft = null;
+  conferenceFilter = "todos";
+  conferenceStatusFilter = "todos";
+  conferenceQuery = "";
+  conferenceStatus = "";
+  conferenceStore();
+  render();
+  document.querySelector(".conference-upload")?.focus({ preventScroll: true });
+}
 function conferenceView() {
   const archiveNotice = conferenceDraft ? receiptBeforeReset(conferenceDraft.date) : "";
   return `<section class="panel conference-start">
@@ -1287,6 +1298,7 @@ function conferenceView() {
     </details>
     <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}</button>
     <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
+    ${archiveNotice ? '<button type="button" class="btn" onclick="closeArchivedMirror()">Fechar consulta</button>' : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
 }
