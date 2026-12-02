@@ -146,6 +146,14 @@ export default function MiniApp() {
     [install, setInstall] = useState(null),
     [installHelp, setInstallHelp] = useState(false),
     [pending, setPending] = useState(null);
+  const photoRequest = useRef(0);
+  useEffect(() => {
+    if (!camera) {
+      photoRequest.current++;
+      setCameraCandidates([]);
+      setCameraStatus("");
+    }
+  }, [camera]);
   const savingRef = useRef(false),
     requestVersion = useRef(0);
   const [authRequired, setAuthRequired] = useState(false);
@@ -374,13 +382,19 @@ export default function MiniApp() {
     const file = e.target.files[0];
     e.target.value = "";
     if (!file) return;
-    setCameraStatus("Lendo a etiqueta…");
+    const request = ++photoRequest.current;
     setCameraCandidates([]);
+    if (file.size > 20 * 1024 * 1024) {
+      setCameraStatus("Escolha uma foto de até 20 MB ou digite o código.");
+      return;
+    }
+    setCameraStatus("Lendo a etiqueta…");
     const url = URL.createObjectURL(file);
     try {
       const { BrowserMultiFormatReader } = await import("@zxing/browser");
       const reader = new BrowserMultiFormatReader();
       const code = (await reader.decodeFromImageUrl(url)).getText().trim();
+      if (request !== photoRequest.current) return;
       const candidates = rows.filter(
         (row) => row.id === code || row.p12 === code,
       );
@@ -395,8 +409,9 @@ export default function MiniApp() {
           "Código " + code + " lido. Ele não consta no cadastro oficial.",
         );
     } catch {
+      if (request !== photoRequest.current) return;
       setCameraStatus(
-        "Código não identificado. Aproxime a etiqueta ou consulte pelo código.",
+        "Código não identificado. Enquadre o código inteiro com boa luz ou use Digitar código.",
       );
     } finally {
       URL.revokeObjectURL(url);
@@ -1040,7 +1055,7 @@ export default function MiniApp() {
             <SupplyGlyph kind="scan" />
           </div>
           <p className="mini-subcopy">
-            Fotografe o código de barras ou QR da etiqueta.
+            Fotografe apenas a etiqueta, com o código de barras ou QR inteiro no enquadramento.
           </p>
           <label className="primary full camera-file">
             <ScanLine size={20} />
@@ -1051,6 +1066,10 @@ export default function MiniApp() {
               capture="environment"
               onChange={readPhoto}
             />
+          </label>
+          <label className="subtle-button full camera-file">
+            Escolher foto da galeria
+            <input type="file" accept="image/*" onChange={readPhoto} />
           </label>
           <button
             className="subtle-button full"
@@ -1066,6 +1085,7 @@ export default function MiniApp() {
           <p role="status" className="mini-subcopy">
             {cameraStatus}
           </p>
+          {cameraCandidates.length > 1 && <h3>Códigos encontrados</h3>}
           {cameraCandidates.map((row) => (
             <MaterialCard key={row.id} row={row} onClick={() => select(row)} />
           ))}
