@@ -101,17 +101,19 @@ export function materialRows(snapshot) {
         : null;
     const monitored =
       x.monitor === "Sim" || (x.monitor === "Auto" && weekly > 0);
+    const physicalUncounted = x.fsource === null && x.f === 0;
     const usePhysical =
       settings.base === "physical" ||
       (settings.base === "recent" &&
+        !physicalUncounted &&
         Number.isFinite(x.f) &&
         (!Number.isFinite(x.s) ||
           (x.fd &&
             (!x.sd ||
               x.fd > x.sd ||
               (x.fd === x.sd && (!x.st || (x.ft && x.ft >= x.st)))))));
-    const balance = usePhysical ? x.f : x.s,
-      date = usePhysical ? x.fd : x.sd;
+    const balance = usePhysical ? (physicalUncounted ? null : x.f) : x.s,
+      date = usePhysical ? (physicalUncounted ? null : x.fd) : x.sd;
     const target = weekly > 0 ? Math.ceil(weekly * settings.weeks) : null;
     const critical =
       monitored &&
@@ -119,8 +121,8 @@ export function materialRows(snapshot) {
       target !== null &&
       balance < target;
     const validation =
-      monitored && (age(date) === null || age(date) >= settings.days);
-    const comparable = Number.isFinite(x.s) && Number.isFinite(x.f);
+      physicalUncounted || (monitored && (age(date) === null || age(date) >= settings.days));
+    const comparable = !physicalUncounted && Number.isFinite(x.s) && Number.isFinite(x.f);
     const verified = comparable && x.fsource === "Manual" && x.sd === x.fd;
     const status = critical
       ? "Crítico"
@@ -146,6 +148,7 @@ export function materialRows(snapshot) {
       monitored,
       critical,
       validation,
+      physicalUncounted,
       decisionDate: date,
       updatedAt: [x.st, x.ft].filter(Boolean).sort().at(-1) || null,
       source: x.fsource || "Sem referência",

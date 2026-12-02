@@ -245,6 +245,7 @@ export default function MiniApp() {
           (filter === "Crítico" && row.critical) ||
           (filter === "A conferir" && row.validation) ||
           (filter === "Divergência" &&
+            !row.physicalUncounted &&
             Number.isFinite(row.system) &&
             Number.isFinite(row.physical) &&
             row.system !== row.physical))
@@ -815,15 +816,15 @@ export default function MiniApp() {
                     <span>
                       {selected.physical === null
                         ? "Sem saldo informado"
-                        : "unidades"}
+                        : selected.physicalUncounted ? "Não conferido" : "unidades"}
                     </span>
                   </div>
                 </div>
                 <div className="discrepancy">
                   <ClipboardCheck size={16} />
-                  <span>Divergência</span>
+                  <span>{selected.physicalUncounted ? "Físico não conferido" : "Divergência"}</span>
                   <b>
-                    {Number.isFinite(selected.system) &&
+                    {!selected.physicalUncounted && Number.isFinite(selected.system) &&
                     Number.isFinite(selected.physical)
                       ? fmt(selected.physical - selected.system)
                       : "Sem comparação"}

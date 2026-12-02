@@ -278,11 +278,11 @@ function App() {
         >
           <ClipboardCheck size={15} />
           <span>
-            {item.system === item.physical
+            {item.physicalUncounted ? "Físico não conferido" : item.system === item.physical
               ? "Saldos conferidos"
               : "Divergência de inventário"}
           </span>
-          <b>{item.physical - item.system}</b>
+          <b>{item.physicalUncounted ? "Sem comparação" : item.physical - item.system}</b>
         </div>
         <div className="item-actions">
           <button className="primary" onClick={() => openEditor("Entrada")}>

@@ -31,6 +31,17 @@ test("classificação usa a base escolhida e mantém saldo ausente diferente de 
   state.items[1].f = 0;
   assert.equal(materialRows(state)[1].critical, true);
 });
+test("físico zerado sem conferência não gera divergência nem base física válida", () => {
+  const state = { settings: { base: "recent", weeks: 2, days: 4 }, items: [{ ...item, f: 0, fsource: null }] };
+  let row = materialRows(state)[0];
+  assert.equal(row.physicalUncounted, true);
+  assert.equal(row.status, "A conferir");
+  assert.equal(row.critical, false);
+  state.settings.base = "physical";
+  row = materialRows(state)[0];
+  assert.equal(row.critical, false);
+  assert.equal(row.decisionDate, null);
+});
 test("gráfico usa recebimentos consolidados e registros reais; não inclui dados da demonstração", () => {
   const state = {
     receipts: [
