@@ -24,7 +24,7 @@ export const receiptKey = (r) =>
   ]);
 
 // A receipt is a movement. An inventory count is an absolute balance as of its date.
-export function planReceipts(items, history, incoming, at) {
+export function planReceipts(items, history, incoming, at, { physicalOnly = false } = {}) {
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
   }).format(new Date(at));
@@ -60,6 +60,10 @@ export function planReceipts(items, history, incoming, at) {
         ["s", "sd", "st", "source"],
         ["f", "fd", "ft", "fsource"],
       ]) {
+        if (physicalOnly && field === "s") {
+          receipt.credited.s = previous?.credited?.s ?? null;
+          continue;
+        }
         // Counts and explicit clears supersede movements on or before their reference date.
         const countField = field + "CountDay";
         const countDay =

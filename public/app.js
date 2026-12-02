@@ -1056,7 +1056,7 @@ function conferenceRows() {
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1178,21 +1178,20 @@ async function conferenceFinish() {
   }
   if (
     !confirm(
-      "Finalizar a conferência e somar as quantidades recebidas aos saldos? Itens marcados como faltou registram zero recebido.",
+      "Finalizar a conferência e somar as quantidades recebidas ao saldo físico? Itens marcados como faltou registram zero recebido.",
     )
   )
     return;
   try {
     const at = stamp(),
       p = conferenceDraft,
-      plan = planReceipts(state.items, state.receipts, recs, at);
-    // Never report a received quantity as applied to both balances when a
+      plan = planReceipts(state.items, state.receipts, recs, at, { physicalOnly: true });
+    // Never report a received quantity as applied to the physical balance when a
     // newer count or an unknown code prevents the receipt rule doing so.
     const blocked = plan.receipts.filter(
       (r) =>
         r.confirmed > 0 &&
         (!map.has(r.code) ||
-          r.credited?.s !== r.confirmed ||
           r.credited?.f !== r.confirmed),
     );
     if (blocked.length) {
@@ -1426,7 +1425,7 @@ function commitImport() {
     )
       return;
     const at = stamp();
-    const plan = planReceipts(state.items, state.receipts, p.recs, at);
+    const plan = planReceipts(state.items, state.receipts, p.recs, at, { physicalOnly: true });
     for (const [code, item] of plan.changed) Object.assign(map.get(code), item);
     state.receipts.push(...plan.receipts);
     state.audit.push(...plan.audit);
@@ -2491,7 +2490,7 @@ function emailProjected(p) {
   if (p.saved) return reference;
   if (projection?.file === p && projection.base === reference)
     return projection.rows;
-  const plan = planReceipts(state.items, state.receipts, p.recs, stamp());
+  const plan = planReceipts(state.items, state.receipts, p.recs, stamp(), { physicalOnly: true });
   const rows = reference.map((item) =>
     plan.changed.has(item.code) ? derive(plan.changed.get(item.code)) : item,
   );

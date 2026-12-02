@@ -81,10 +81,10 @@ function applyChanges(state, delta, actor) {
   const registered = new Set(state.receipts.map(receiptIdentity));
   if (delta.receipts.some((row) => row?.conference === true && registered.has(receiptIdentity(row))))
     throw Error("A conferência já tem um recebimento registrado para esta data, manobra e código.");
-  const plan = planReceipts(state.items, state.receipts, delta.receipts, at);
+  const plan = planReceipts(state.items, state.receipts, delta.receipts, at, { physicalOnly: true });
   if (plan.receipts.some((row) => row.conference === true && row.confirmed > 0 &&
-      (row.credited.s !== row.confirmed || row.credited.f !== row.confirmed)))
-    throw Error("A conferência exige crédito integral nos dois saldos.");
+      row.credited.f !== row.confirmed))
+    throw Error("A conferência exige crédito integral no saldo físico.");
   if (plan.receipts.length !== delta.receipts.length)
     throw Error("Recebimento já importado.");
   const seen = new Set();
