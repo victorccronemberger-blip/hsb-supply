@@ -1224,9 +1224,8 @@ async function conferenceFinish() {
       toast("Conferência salva e confirmada pelo servidor.");
     } else {
       render();
-      toast(
-        "Gravação não confirmada. Confira o aviso de sincronização antes de tentar novamente.",
-      );
+      conferenceMessage("Gravação não confirmada. Seu rascunho está nesta aba. Atualize o estoque antes de tentar novamente.");
+      toast("Gravação não confirmada. O rascunho foi mantido.");
     }
   } catch (e) {
     conferenceSaving = false;
@@ -1238,9 +1237,10 @@ function conferenceMessage(message) {
   if ($("conference-status")) $("conference-status").textContent = message;
 }
 function latestConference() {
-  const last = state.receipts.findLast((row) => row.conference);
+  const confirmedReceipts = (dirty || failed ? lastConfirmed : state).receipts;
+  const last = confirmedReceipts.findLast((row) => row.conference);
   if (!last) return null;
-  const recs = state.receipts.filter((row) =>
+  const recs = confirmedReceipts.filter((row) =>
     row.conference && row.loaded === last.loaded && row.day === last.day &&
     (row.event || "principal") === (last.event || "principal"));
   return { date: last.day, file: last.file, recs, saved: true };
@@ -1302,6 +1302,7 @@ function conferenceView() {
     <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
     ${archiveNotice ? '<button type="button" class="btn" onclick="closeArchivedMirror()">Fechar consulta</button>' : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
+    ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
 }
 function importView() {
