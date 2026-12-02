@@ -43,18 +43,58 @@ import AccountAccess, { MyAccount } from "./AccountAccess.jsx";
 import "./accounts.css";
 
 const modules = {
-  critical: ["Lista crítica", Package],
-  validation: ["Validação preventiva", ClipboardCheck],
-  inventory: ["Cadastro e parâmetros dos materiais", NotebookPen],
-  conference: ["Conferência", ClipboardCheck],
-  import: ["Importar espelho", FileSpreadsheet],
-  email: ["E-mail NS", Mail],
-  batch: ["Lançamento em lote", SlidersHorizontal],
-  receipts: ["Recebimentos", ArrowDownToLine],
-  reports: ["Relatórios Excel", Download],
-  audit: ["Auditoria", History],
-  settings: ["Configurações e backup", ShieldCheck],
+  conference: ["Conferência", ClipboardCheck, "Importe o espelho do dia e registre o que chegou."],
+  import: ["Espelho já conferido", FileSpreadsheet, "Importe uma planilha com as quantidades já preenchidas."],
+  receipts: ["Histórico de recebimentos", ArrowDownToLine, "Consulte as manobras e as quantidades recebidas."],
+  inventory: ["Cadastro de materiais", NotebookPen, "Consulte códigos, saldos e parâmetros de consumo."],
+  batch: ["Atualizar materiais em lote", SlidersHorizontal, "Registre saldos finais de vários códigos de uma vez."],
+  critical: ["Lista crítica", Package, "Veja os itens abaixo da meta de estoque."],
+  validation: ["Validação preventiva", ClipboardCheck, "Localize itens que precisam de nova conferência."],
+  email: ["Relatório NS", Mail, "Prepare as faltas, os atendimentos parciais e a lista crítica."],
+  reports: ["Relatórios Excel", Download, "Exporte o estoque, os recebimentos e os indicadores."],
+  audit: ["Histórico de alterações", History, "Rastreie o que mudou no sistema e quando."],
+  settings: ["Configurações e backup", ShieldCheck, "Revise os parâmetros ou exporte uma cópia do estoque."],
 };
+const moduleGroups = [
+  ["Recebimento", ["conference", "import", "receipts"]],
+  ["Estoque", ["inventory", "batch", "critical", "validation"]],
+  ["Relatórios", ["email", "reports", "audit"]],
+  ["Sistema", ["settings"]],
+];
+function ModuleMenu({ canOpen, navigate }) {
+  const [query, setQuery] = useState("");
+  const term = normalize(query).trim();
+  const groups = moduleGroups.map(([label, names]) => [
+    label,
+    names.filter((name) => canOpen(name) &&
+      normalize([label, modules[name][0], modules[name][2]].join(" ")).includes(term)),
+  ]).filter(([, names]) => names.length > 0);
+  return (
+    <>
+      <label className="module-search">
+        Buscar função
+        <input type="search" placeholder="Ex.: espelho, estoque, relatório" value={query}
+          onChange={(e) => setQuery(e.target.value)} />
+      </label>
+      {groups.length === 0 && <p role="status">Nenhuma função encontrada. Tente outro termo.</p>}
+      {groups.map(([label, names]) => (
+        <section className="module-menu-group" key={label} aria-label={label}>
+          <h3>{label}</h3>
+          {names.map((name) => {
+            const [title, Icon, description] = modules[name];
+            return (
+              <button key={name} onClick={() => navigate("module/" + name)}>
+                <span><Icon size={21} /></span>
+                <div><b>{title}</b><small>{description}</small></div>
+                <ChevronRight size={16} />
+              </button>
+            );
+          })}
+        </section>
+      ))}
+    </>
+  );
+}
 const modes = {
   entry: "Entrada",
   "physical-count": "Contagem física",
@@ -758,7 +798,7 @@ export default function MiniApp() {
               <>
                 <div className="workspace-heading">
                   <div className="page-title">
-                    <h1>{modules[moduleName][0]}</h1>
+                    <div><h1>{modules[moduleName][0]}</h1><p className="module-purpose">{modules[moduleName][2]}</p></div>
                   </div>
                   <button
                     className="icon-button"
@@ -1130,17 +1170,7 @@ export default function MiniApp() {
               <b>Minha conta e senha</b>
               <ChevronRight size={16} />
             </button>
-            {Object.entries(modules)
-              .filter(([name]) => can(modulePermission(name)))
-              .map(([name, [label, Icon]]) => (
-                <button key={name} onClick={() => navigate("module/" + name)}>
-                  <span>
-                    <Icon size={21} />
-                  </span>
-                  <b>{label}</b>
-                  <ChevronRight size={16} />
-                </button>
-              ))}
+            <ModuleMenu canOpen={(name) => can(modulePermission(name))} navigate={navigate} />
             <button
               onClick={async () => {
                 if (install) {

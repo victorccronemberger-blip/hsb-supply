@@ -921,3 +921,12 @@ html {
 .miniapp-root .feed-row small {
   font-size: 11px;
 }
+
+.module-search { display: grid; gap: 6px; font-weight: 650; margin: 8px 0; }
+.module-search input { min-width: 0; width: 100%; min-height: 44px; border: 1px solid #c9d7e4; border-radius: 10px; padding: 0 12px; font-size: 16px; }
+.module-menu-group { border-top: 1px solid #dce6ef; }
+.module-menu-group h3 { margin: 13px 0 4px; color: #304c67; font-size: 15px; }
+.mini-menu .module-menu-group button { width: 100%; text-align: left; }
+.module-menu-group button div { min-width: 0; }
+.module-menu-group small { display: block; color: #4e657c; font-size: 12px; margin-top: 3px; }
+.module-purpose { color: #4e657c; margin: 5px 0 0; font-size: 14px; }
