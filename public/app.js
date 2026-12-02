@@ -400,7 +400,7 @@ function changePage(n) {
   render();
 }
 function toolbar(opts) {
-  return `<div class="toolbar hideprint">${current === "inventory" ? `<button class="btn primary" onclick="scanMaterial()">Ler código com a câmera</button>` : ""}<input id="search" type="search" placeholder="Pesquisar ou usar cod:123 / p12:123" value="${esc(search)}" oninput="search=this.value;page=1;renderTable()"><select onchange="filter=this.value;page=1;renderTable()">${opts.map(([v, l]) => `<option value="${v}" ${filter === v ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn" onclick="exportCurrent()">Exportar Excel</button><button class="btn" onclick="printList()">Imprimir lista</button>${current === "inventory" || current === "validation" ? `<button class="btn primary" onclick="navigate('batch')">Lançamento em lote</button>` : ""}</div>`;
+  return `<div class="toolbar hideprint">${current === "inventory" ? `<button class="btn primary" onclick="scanMaterial()">Ler código com a câmera</button>` : ""}<input id="search" type="search" aria-label="Pesquisar registros" placeholder="Buscar por código, P12 ou nome" value="${esc(search)}" oninput="search=this.value;page=1;renderTable()"><select aria-label="Filtrar registros" onchange="filter=this.value;page=1;renderTable()">${opts.map(([v, l]) => `<option value="${v}" ${filter === v ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn" onclick="exportCurrent()">Exportar Excel</button><button class="btn" onclick="printList()">Imprimir lista</button>${current === "inventory" || current === "validation" ? `<button class="btn primary" onclick="navigate('batch')">Lançamento em lote</button>` : ""}</div>`;
 }
 function stockView(rows) {
   let cfg = {
@@ -470,7 +470,7 @@ function stockTable(rows) {
         `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span></td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
     )
     .join("");
-  return table(headers, html) + pagination(a.length);
+  return `<p class="muted" role="status">${fmt(a.length)} ${a.length === 1 ? "material encontrado" : "materiais encontrados"}</p>` + table(headers, html) + pagination(a.length);
 }
 function receiptRows() {
   let q = norm(search.trim());
@@ -2973,7 +2973,8 @@ function labelTables() {
         cell.dataset.label = headers[i] || "";
         if (/descrição|detalhes/i.test(headers[i]))
           cell.classList.add("wide-cell");
-        if (i >= 4) cell.classList.add("secondary-cell");
+        const keyColumn = current === "critical" && ["Físico", "A solicitar"].includes(headers[i]);
+        if (i >= 4 && !keyColumn) cell.classList.add("secondary-cell");
       });
       if (cells.length <= 6 || row.querySelector("select,input")) continue;
       row.classList.add("compact-row");
