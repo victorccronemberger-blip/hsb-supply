@@ -578,6 +578,8 @@ function render() {
   $("content").innerHTML =
     current === "dashboard"
       ? dashboard(rows)
+      : current === "reports"
+        ? reportsView(rows)
       : ["critical", "validation", "inventory"].includes(current)
         ? stockView(rows)
         : current === "receipts"
@@ -2114,6 +2116,23 @@ function substituteSheet(rows) {
     ),
   };
 }
+function reportsView(rows) {
+  const critical = rows.filter((row) => row.critical).length;
+  const excess = rows.filter((row) => row.excess > 0).length;
+  const reports = [
+    ["Estoque e indicadores", "Inventário, recebimentos, auditoria e indicadores em um único arquivo.", "exportAll()", "Baixar relatório completo"],
+    ["Sugestões de pedido", `${fmt(critical)} materiais abaixo da meta.`, "exportAction('ask')", "Baixar sugestões"],
+    ["Excedentes", `${fmt(excess)} materiais acima da meta.`, "exportAction('return')", "Baixar excedentes"],
+    ["Substitutos", "Alternativas cadastradas para materiais da lista crítica.", "exportAction('subs')", "Baixar substitutos"],
+  ];
+  return heading("Relatórios", "Relatórios Excel", "Escolha o arquivo que você precisa.",
+    hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : "") +
+    '<div class="two report-options">' +
+    reports.map(([title, detail, action, label]) =>
+      `<section class="panel"><h2>${title}</h2><p>${detail}</p>
+      <button type="button" class="btn" onclick="${action}">${label}</button></section>`).join("") +
+    '</div>';
+}
 function exportAction(kind) {
   let r = getRows();
   writeXlsx(
@@ -2810,7 +2829,7 @@ async function init() {
   showLastChange(window.hsbBoot.updatedAt);
   const params = new URLSearchParams(location.search);
   const requested = params.get("view");
-  if (requested) navigate(requested === "reports" ? "dashboard" : requested);
+  if (requested) navigate(requested);
   if (params.get("embed") === "1" && window.parent !== window) {
     document.body.classList.add("mini-embedded");
     const link = document.createElement("link");
