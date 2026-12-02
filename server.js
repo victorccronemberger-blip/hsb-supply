@@ -6,7 +6,7 @@ import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
-import { planReceipts, receiptResetDay } from "./public/receipt-rules.js";
+import { planReceipts, receiptIdentity, receiptResetDay } from "./public/receipt-rules.js";
 import { applyMovement } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
 
@@ -78,6 +78,9 @@ function applyChanges(state, delta, actor) {
   const resetDay = receiptResetDay(state.audit);
   if (resetDay && delta.receipts.some((row) => row?.day < resetDay))
     throw Error("Espelho anterior ao reinício do estoque.");
+  const registered = new Set(state.receipts.map(receiptIdentity));
+  if (delta.receipts.some((row) => row?.conference === true && registered.has(receiptIdentity(row))))
+    throw Error("A conferência já tem um recebimento registrado para esta data, manobra e código.");
   const plan = planReceipts(state.items, state.receipts, delta.receipts, at);
   if (plan.receipts.some((row) => row.conference === true && row.confirmed > 0 &&
       (row.credited.s !== row.confirmed || row.credited.f !== row.confirmed)))
@@ -226,6 +229,7 @@ app.get("/health", (_, res) =>
     miniappVersion: 1,
     authVersion: 4,
     stockCatalogVersion: 2,
+    conferenceWriteVersion: 2,
   }),
 );
 app.use(
