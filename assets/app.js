@@ -322,7 +322,7 @@ function dashboard(rows) {
       "01 / Visão gerencial",
       "Dashboard de abastecimento",
       "Cobertura, disponibilidade, confiabilidade e recebimentos.",
-      `<button class="btn" onclick="exportAll()">Exportar relatório Excel</button><button class="btn" onclick="window.print()">Imprimir</button>`,
+      `${hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : ""}<button class="btn" onclick="exportAll()">Exportar relatório Excel</button><button class="btn" onclick="window.print()">Imprimir</button>`,
     ) +
     warning() +
     `<div class="grid">${kpi("Materiais cadastrados", rows.length, "Cadastro oficial HSB")}${kpi("Estoque crítico", crit.length, `${mon.length} materiais monitorados`, "red")}${kpi("Validação preventiva", val.length, `Prazo de ${state.settings.days} dias`, "gold")}${kpi("Saldos sistêmicos conhecidos", known.length, `${fmt(rows.length - known.length)} sem saldo`, "teal")}${kpi("Estoque zerado", zero.length, "Monitorados com saldo zero", "red")}${kpi("Excedentes para avaliação", excess.length, "Não representa devolução autorizada", "gold")}${kpi("Divergências de inventário", comp.length - ok.length, `${comp.length} códigos comparáveis`, "red")}${kpi("Críticos com substituto em estoque", alt.length, "Equivalência e unidade a confirmar", "teal")}</div><div class="two"><div class="panel"><h2>Saúde dos materiais monitorados</h2><div class="bar">${[
@@ -1216,6 +1216,11 @@ function openConferenceNS() {
   emailPartial = true;
   emailPrepare(report);
 }
+function openConferenceFile() {
+  if (!hasAccess("receipts.import")) return;
+  if (current !== "conference") navigate("conference");
+  $("conference-file")?.click();
+}
 function conferenceView() {
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
@@ -1224,8 +1229,8 @@ function conferenceView() {
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
     </details>
-    <label class="btn primary conference-upload" for="conference-file">Selecionar espelho</label>
-    <input class="conference-file" id="conference-file" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
+    <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">Importar espelho do dia</button>
+    <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
     <p id="conference-status" role="status" aria-live="polite">${esc(conferenceStatus)}</p>
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
 }
