@@ -527,7 +527,8 @@ html {
   display: grid;
   gap: 4px;
 }
-.mini-menu > button {
+.mini-menu > button,
+.mini-menu .module-menu-group > button {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -537,7 +538,8 @@ html {
   padding: 10px 0;
   min-height: 64px;
 }
-.mini-menu > button > span {
+.mini-menu > button > span,
+.mini-menu .module-menu-group > button > span {
   display: grid;
   place-items: center;
   width: 40px;
@@ -927,7 +929,9 @@ html {
 .module-menu-group { border-top: 1px solid #dce6ef; }
 .module-menu-group h3 { margin: 13px 0 4px; color: #304c67; font-size: 15px; }
 .mini-menu .module-menu-group button { width: 100%; text-align: left; }
-.module-menu-group button div { min-width: 0; }
+.module-menu-group button div { min-width: 0; flex: 1; }
+.module-menu-group button > svg { flex: none; }
+.mini-sheet:has(.mini-menu) { background: #fff; }
 .module-menu-group small { display: block; color: #4e657c; font-size: 12px; margin-top: 3px; }
 .module-purpose { color: #4e657c; margin: 5px 0 0; font-size: 14px; }
 
