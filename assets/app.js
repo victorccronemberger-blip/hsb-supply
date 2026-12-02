@@ -263,7 +263,7 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
-const { receiptIdentity, receiptKey, planReceipts } = window.hsbReceiptRules;
+const { receiptIdentity, receiptKey, planReceipts, receiptResetDay } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
   let active = new Map();
@@ -970,6 +970,12 @@ async function readManobra(file, event = "principal", conference = false) {
   if (event !== "principal") for (const r of recs) r.event = event;
   return { date, recs, unknown, missing, file: file.name };
 }
+function receiptBeforeReset(date) {
+  const reset = receiptResetDay(state.audit);
+  return reset && date < reset
+    ? `Espelho anterior ao reinício do estoque em ${br(reset)}. Você pode revisar a planilha, mas só pode gravar manobras dessa data em diante.`
+    : "";
+}
 function recKey(r) {
   return receiptKey(r);
 }
@@ -1113,7 +1119,7 @@ async function conferenceLoad(input) {
     conferenceQuery = "";
     render();
     const unknown = data.unknown ? ` ${data.unknown} códigos sem cadastro. Quantidades positivas nesses códigos precisam de cadastro antes de concluir.` : "";
-    conferenceMessage("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown);
+    conferenceMessage(receiptBeforeReset(data.date) || ("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown));
   } catch (e) {
     conferenceMessage("Não foi possível ler a planilha. " + e.message);
   } finally {
@@ -1139,6 +1145,11 @@ async function conferenceFinish() {
     conferenceDraft.recs.some((r) => r.confirmed === null)
   ) {
     toast("Confira todos os itens antes de finalizar.");
+    return;
+  }
+  const oldMirror = receiptBeforeReset(conferenceDraft.date);
+  if (oldMirror) {
+    conferenceMessage(oldMirror);
     return;
   }
   const recs = conferenceDraft.recs;
@@ -1360,6 +1371,11 @@ function commitImport() {
   }
   const p = pending;
   if (!p) return;
+  const oldMirror = receiptBeforeReset(p.date);
+  if (oldMirror) {
+    toast(oldMirror);
+    return;
+  }
   try {
     if (
       p.conflicts &&

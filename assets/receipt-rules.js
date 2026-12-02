@@ -1,3 +1,10 @@
+const receiptDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+});
+export function receiptResetDay(audit) {
+  const reset = audit.findLast((event) => event.action === "Reinício do estoque pelo PDF");
+  return reset && Number.isFinite(Date.parse(reset.at)) ? receiptDate.format(new Date(reset.at)) : null;
+}
 export const receiptIdentity = (r) =>
   r.day + "|" + r.code + "|" + (r.event || "principal");
 export const receiptKey = (r) =>
