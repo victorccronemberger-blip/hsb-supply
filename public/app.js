@@ -390,7 +390,7 @@ function eligibleRows(rows) {
   return a;
 }
 function table(headers, html) {
-  return `<div class="tablewrap"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${html || `<tr><td colspan="${headers.length}" class="empty">Nenhum registro encontrado.</td></tr>`}</tbody></table></div>`;
+  return `<div class="tablewrap"><table role="table"><thead role="rowgroup"><tr role="row">${headers.map((h) => `<th scope="col" role="columnheader">${h}</th>`).join("")}</tr></thead><tbody>${html || `<tr><td colspan="${headers.length}" class="empty">Nenhum registro encontrado.</td></tr>`}</tbody></table></div>`;
 }
 function pagination(n) {
   return `<div class="pager hideprint"><span>${n ? `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, n)} de ${fmt(n)}` : "0 registros"}</span><div class="actions"><button class="btn" onclick="changePage(-1)" ${page <= 1 ? "disabled" : ""}>Anterior</button><button class="btn" onclick="changePage(1)" ${page * pageSize >= n ? "disabled" : ""}>Próxima</button></div></div>`;
@@ -2966,8 +2966,10 @@ function labelTables() {
     table.dataset.mobile = "1";
     const headers = [...table.querySelectorAll("th")].map((h) => h.textContent);
     for (const row of table.tBodies[0]?.rows || []) {
+      row.setAttribute("role", "row");
       const cells = [...row.cells];
       cells.forEach((cell, i) => {
+        cell.setAttribute("role", "cell");
         cell.dataset.label = headers[i] || "";
         if (/descrição|detalhes/i.test(headers[i]))
           cell.classList.add("wide-cell");
