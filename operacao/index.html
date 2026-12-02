@@ -763,6 +763,31 @@
         .conference-report .conference-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .conference-report .btn { width: 100%; white-space: normal; }
       }
+      .row-actions { display: none; }
+      @media screen and (max-width: 800px) {
+        .tablewrap table[data-mobile] { display: block; min-width: 0; }
+        .tablewrap table[data-mobile] thead {
+          position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+        }
+        .tablewrap table[data-mobile] tbody { display: grid; gap: 10px; padding: 8px; }
+        .tablewrap table[data-mobile] tr {
+          display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+          border: 1px solid var(--line); border-radius: 10px; background: white;
+        }
+        .tablewrap table[data-mobile] td {
+          display: block; position: static; min-width: 0; white-space: normal;
+          overflow-wrap: anywhere; background: transparent; padding: 8px 10px; text-align: left;
+        }
+        .tablewrap table[data-mobile] td[data-label]:not(.empty)::before {
+          content: attr(data-label); display: block; color: var(--muted); font-size: 12px;
+        }
+        .tablewrap table[data-mobile] :is(.wide-cell, .empty, .row-actions) { grid-column: 1 / -1; }
+        .tablewrap table[data-mobile] .compact-row:not(.expanded) .secondary-cell { display: none; }
+        .tablewrap table[data-mobile] .mobile-expand {
+          min-height: 44px; width: 100%; border: 1px solid var(--line); border-radius: 8px;
+          background: var(--bg); color: var(--ink);
+        }
+      }
     </style>
     <meta name="theme-color" content="#102d42" />
     <link rel="manifest" href="/assets/app.webmanifest" />
