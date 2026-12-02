@@ -145,24 +145,25 @@ function derive(x) {
         ? Math.ceil(weekly * state.settings.weeks)
         : null,
     base = state.settings.base,
+    physicalUncounted = x.fsource === null && x.f === 0,
     useF =
       base === "physical"
-        ? number(x.f)
+        ? number(x.f) && !physicalUncounted
         : base === "system"
           ? false
-          : number(x.f) &&
+          : !physicalUncounted && number(x.f) &&
             (!number(x.s) ||
               (!!x.fd &&
                 (!x.sd ||
                   x.fd > x.sd ||
                   (x.fd === x.sd && (!x.st || (!!x.ft && x.ft >= x.st)))))),
-    stock = base === "physical" ? x.f : useF ? x.f : x.s,
+    stock = base === "physical" ? (physicalUncounted ? null : x.f) : useF ? x.f : x.s,
     basis = number(stock)
       ? useF || base === "physical"
         ? "Físico"
         : "Sistêmico"
       : "Sem saldo",
-    last = maxDay(number(x.s) ? x.sd : null, number(x.f) ? x.fd : null),
+    last = maxDay(number(x.s) ? x.sd : null, number(x.f) && !physicalUncounted ? x.fd : null),
     decisionDate = number(stock)
       ? useF || base === "physical"
         ? x.fd
@@ -178,7 +179,7 @@ function derive(x) {
       monitored && number(stock) && target !== null && stock > target
         ? stock - target
         : null,
-    diff = number(x.s) && number(x.f) ? x.f - x.s : null,
+    diff = !physicalUncounted && number(x.s) && number(x.f) ? x.f - x.s : null,
     status = !monitored
       ? "Não monitorado"
       : target === null
