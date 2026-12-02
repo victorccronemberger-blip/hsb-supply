@@ -46,6 +46,7 @@ const modules = {
   critical: ["Lista crítica", Package],
   validation: ["Validação preventiva", ClipboardCheck],
   inventory: ["Cadastro e parâmetros dos materiais", NotebookPen],
+  conference: ["Conferência", ClipboardCheck],
   import: ["Importar espelho", FileSpreadsheet],
   email: ["E-mail NS", Mail],
   batch: ["Lançamento em lote", SlidersHorizontal],
@@ -113,7 +114,7 @@ export default function MiniApp() {
   const can = (key) =>
     !!snapshot?.account?.bootstrap || !!snapshot?.account?.permissions?.[key];
   const modulePermission = (name) =>
-    name === "import"
+    ["import", "conference"].includes(name)
       ? "receipts.import"
       : name === "batch"
         ? "inventory.write"
@@ -1281,7 +1282,9 @@ function LegacyModule({ name }) {
       <iframe
         key={name}
         title={modules[name][0]}
-        src={"/operacao/?embed=1&view=" + name}
+        src={
+          "/operacao/?embed=1&view=" + (name === "conference" ? "import" : name)
+        }
         style={{ height }}
         onLoad={() => setReady(true)}
       />
