@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright,expect
 front=Path('frontend')
 files=['index.html','app/index.html','gestao-interna/index.html','operacao/index.html','assets/app.js','assets/bootstrap.js','assets/mini-integration.css']+[str(p.relative_to(front)) for p in (front/'miniapp').rglob('*') if p.is_file()]
 def verify(file):
- r=requests.get('https://cyara.com.br/'+file+'?release=6f43c8f',timeout=20);r.raise_for_status()
+ r=requests.get('https://cyara.com.br/'+file+'?release=d32bc6c',timeout=20);r.raise_for_status()
  expected=(front/file).read_bytes()
  if file.endswith('.png'):
   # Hostinger CDN recompresses PNG losslessly; compare decoded pixels.
@@ -58,6 +58,7 @@ with sync_playwright() as p:
  normal.get_by_label('Matrícula',exact=True).fill(username);normal.get_by_label('Senha',exact=True).fill(password);normal.get_by_role('button',name='Entrar no Cyara',exact=True).click()
  expect(normal.get_by_role('heading',name='Seu almoxarifado')).to_be_visible(timeout=30000)
  normal.get_by_role('button',name='Abrir menu').click();expect(normal.get_by_role('button',name='Painel administrativo',exact=True)).to_have_count(0)
+ normal.get_by_role('button',name='Conferência',exact=True).click();expect(normal.frame_locator('iframe').get_by_role('heading',name='Conferência de recebimento')).to_be_visible();normal.get_by_role('button',name='Início',exact=True).click()
  page.get_by_role('button',name='Sair da administração').click();expect(page.get_by_role('heading',name='Acesso restrito')).to_be_visible()
  normal.reload();expect(normal.get_by_role('heading',name='Seu almoxarifado')).to_be_visible()
  normal.get_by_role('button',name='Abrir menu').click();normal.get_by_role('button',name='Sair da conta',exact=True).click();expect(normal.get_by_role('heading',name='Bem-vindo ao Cyara')).to_be_visible()

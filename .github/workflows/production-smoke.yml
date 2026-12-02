@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          ref: 6f43c8f7d31a93a334ff662fde0481340f60c338
+          ref: d32bc6cc3f7aa1969d6abbc14cebb108b4a94522
           path: frontend
       - uses: actions/checkout@v4
         with:
