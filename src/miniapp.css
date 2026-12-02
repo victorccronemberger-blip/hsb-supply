@@ -933,3 +933,5 @@ html {
 
 .module-context { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
 .module-context .subtle-button { min-height: 44px; white-space: normal; text-align: left; }
+
+.miniapp-root .app-update-notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 6px 10px; }

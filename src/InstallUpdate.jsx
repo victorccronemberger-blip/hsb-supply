@@ -4,34 +4,41 @@ export default function InstallUpdate({ busy }) {
   useEffect(() => {
     if (!("serviceWorker" in navigator) || import.meta.env.DEV) return;
     let active = true;
+    let detach = () => {};
     navigator.serviceWorker
       .register("/miniapp/sw.js", {
         scope: "/miniapp/",
         updateViaCache: "none",
       })
       .then((reg) => {
-        if (reg.waiting && active) setWaiting(reg.waiting);
-        reg.addEventListener("updatefound", () => {
-          const next = reg.installing;
-          next?.addEventListener("statechange", () => {
-            if (
-              next.state === "installed" &&
-              navigator.serviceWorker.controller &&
-              active
-            )
-              setWaiting(next);
-          });
-        });
+        if (!active) return;
+        const updateNotice = () => {
+          if (active) setWaiting(reg.active ? reg.waiting : null);
+        };
+        const trackInstallation = () => {
+          const worker = reg.installing;
+          worker?.addEventListener("statechange", updateNotice);
+        };
+        const controllerChanged = () => updateNotice();
+        updateNotice();
+        trackInstallation();
+        reg.addEventListener("updatefound", trackInstallation);
+        navigator.serviceWorker.addEventListener("controllerchange", controllerChanged);
+        detach = () => {
+          reg.removeEventListener("updatefound", trackInstallation);
+          navigator.serviceWorker.removeEventListener("controllerchange", controllerChanged);
+        };
       })
       .catch(() => {});
     return () => {
       active = false;
+      detach();
     };
   }, []);
   if (!waiting) return null;
   return (
-    <div className="feedback" role="status">
-      <span>Uma nova versão do Cyara está pronta.</span>
+    <div className="feedback app-update-notice" role="status">
+      <span>Nova versão disponível.</span>
       <button
         className="subtle-button"
         disabled={busy}
