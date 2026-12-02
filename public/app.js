@@ -2212,6 +2212,49 @@ function substituteSheet(rows) {
     ),
   };
 }
+let stockPdfSelection = null;
+async function checkStockPdf(file, apply = false) {
+  const output = $("stock-pdf-status");
+  if (!file || !output) return;
+  if (!apply) stockPdfSelection = null;
+  const confirmButton = $("stock-pdf-confirm");
+  confirmButton.hidden = true;
+  output.textContent = apply ? "Gravando o saldo sistêmico…" : "Conferindo todas as páginas…";
+  try {
+    const params = apply ? new URLSearchParams({
+      apply: "1", revision: stockPdfSelection.revision, digest: stockPdfSelection.digest,
+    }) : "";
+    const response = await hsbFetch("/api/stock-pdf" + (params ? "?" + params : ""), {
+      method: "POST", headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file,
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.message || "Não foi possível processar o PDF.");
+    if (apply) {
+      stockPdfSelection = null;
+      sessionStorage.setItem("cyara:stock-pdf-confirmed", `${result.pages} páginas e ${result.items} saldos gravados no sistêmico.`);
+      if (window.parent !== window) window.parent.postMessage({ type: "cyara:state-saved" }, location.origin);
+      location.reload();
+      return;
+    }
+    stockPdfSelection = { ...result, file };
+    output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF · ${result.cleared} saldos anteriores ficarão sem referência por não constarem no PDF.` +
+      (result.already ? " O PDF deste dia já foi gravado." : result.date !== day() ? " Somente o PDF de hoje pode ser gravado." : "");
+    confirmButton.hidden = result.already || result.date !== day();
+  } catch (error) {
+    output.textContent = error.message;
+  }
+}
+function stockPdfPanel() {
+  if (!hasAccess("inventory.write")) return "";
+  const message = sessionStorage.getItem("cyara:stock-pdf-confirmed") || "";
+  sessionStorage.removeItem("cyara:stock-pdf-confirmed");
+  return `<section class="panel"><h2>Saldo sistêmico diário</h2>
+    <p>Escolha o PDF de Saldo de Estoque. Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda.</p>
+    <input id="stock-pdf-file" class="file" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
+    <button type="button" class="btn primary" onclick="$('stock-pdf-file').click()">Importar PDF do saldo sistêmico</button>
+    <p id="stock-pdf-status" role="status">${esc(message)}</p>
+    <button type="button" id="stock-pdf-confirm" class="btn primary" hidden onclick="checkStockPdf(stockPdfSelection?.file,true)">Confirmar saldo sistêmico</button></section>`;
+}
 function reportsView(rows) {
   const critical = rows.filter((row) => row.critical).length;
   const excess = rows.filter((row) => row.excess > 0).length;
@@ -2223,7 +2266,7 @@ function reportsView(rows) {
   ];
   return heading("Relatórios", "Relatórios Excel", "Escolha o arquivo que você precisa.",
     hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : "") +
-    '<div class="two report-options">' +
+    stockPdfPanel() + '<div class="two report-options">' +
     reports.map(([title, detail, action, label]) =>
       `<section class="panel"><h2>${title}</h2><p>${detail}</p>
       <button type="button" class="btn" onclick="${action}">${label}</button></section>`).join("") +

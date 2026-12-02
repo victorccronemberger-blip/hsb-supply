@@ -7,7 +7,8 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validBackup } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptResetDay } from "./public/receipt-rules.js";
-import { applyMovement } from "./movement-rules.js";
+import { readStockPdf } from "./stock-pdf.js";
+import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -230,6 +231,7 @@ app.get("/health", (_, res) =>
     authVersion: 4,
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
+    stockPdfVersion: 1,
   }),
 );
 app.use(
@@ -264,6 +266,67 @@ app.get("/api/state", (req, res) => {
 app.get("/api/revision", (req, res) => {
   if (auth.requirePermission(req, res, "inventory.read"))
     res.json(revisionInfo.get());
+});
+let pdfBusy = false;
+app.post("/api/stock-pdf", (req, res, next) => {
+  if (auth.requirePermission(req, res, "inventory.write")) next();
+}, express.raw({ type: "application/pdf", limit: "10mb" }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== "%PDF-")
+    return res.status(422).json({ message: "Selecione um PDF de Saldo de Estoque." });
+  if (pdfBusy) return res.status(429).json({ message: "Aguarde a leitura em andamento e tente novamente." });
+  pdfBusy = true;
+  try {
+    const digest = createHash("sha256").update(req.body).digest("hex");
+    const { date, pages, balances } = await readStockPdf(req.body);
+    const current = one.get();
+    const state = JSON.parse(current.body);
+    const catalog = new Set(state.items.map((row) => row.code));
+    const unknown = [...balances.keys()].filter((code) => !catalog.has(code));
+    if (unknown.length)
+      return res.status(422).json({ message: `O PDF tem ${unknown.length} códigos fora do cadastro (${unknown.slice(0, 8).join(", ")}). Nenhum saldo foi gravado.` });
+    const cleared = state.items.filter((row) => row.s !== null && !balances.has(row.code)).length;
+    const already = state.audit.some((event) => event.action === "Importação diária de saldo sistêmico" &&
+      event.detail.startsWith(date + " "));
+    const preview = { date, pages, items: balances.size, cleared, revision: current.rev, digest, already };
+    if (req.query.apply !== "1") return res.json(preview);
+    if (!auth.requirePermission(req, res, "inventory.write")) return;
+    if (String(current.rev) !== req.query.revision || digest !== req.query.digest)
+      return res.status(409).json({ message: "O estoque ou o arquivo mudou. Gere a prévia novamente." });
+    if (date !== saoPauloDay() || already)
+      return res.status(422).json({ message: already ? "O PDF deste dia já foi gravado." : "Para gravar, use o PDF com a data de hoje." });
+    const at = new Date().toISOString();
+    for (const row of state.items) {
+      const balance = balances.get(row.code);
+      if (balance === undefined && row.s === null) continue;
+      row.s = balance ?? null;
+      row.sd = balance === undefined ? null : date;
+      row.st = balance === undefined ? null : at;
+      row.source = balance === undefined ? null : "Espelho";
+      row.sCountDay = date;
+    }
+    const actor = actorFor(req);
+    state.audit.push({ at, action: "Importação diária de saldo sistêmico", code: "",
+      detail: `${date} · ${pages} páginas · ${balances.size} códigos · SHA-256 ${digest}`, actor });
+    if (!validBackup(state)) throw Error("O conjunto de saldos não passou na validação do estoque.");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("INSERT OR IGNORE INTO restore_backups VALUES (?,?,?)").run(current.rev, at, current.body);
+      if (!update.run(JSON.stringify(state), at, current.rev).changes) {
+        db.exec("ROLLBACK");
+        return res.status(409).json({ message: "O estoque mudou. Gere a prévia novamente." });
+      }
+      auth.recordAuthor(req, current.rev + 1, at, "stock-pdf");
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    return res.json({ ...preview, revision: current.rev + 1, updatedAt: at });
+  } catch (error) {
+    return res.status(422).json({ message: error.message || "Não foi possível validar o PDF inteiro." });
+  } finally {
+    pdfBusy = false;
+  }
 });
 app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   const { revision, delta, restore } = req.body || {};
