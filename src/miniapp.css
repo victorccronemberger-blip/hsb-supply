@@ -859,9 +859,9 @@ html {
     padding-inline: 14px;
   }
   .miniapp-root .workspace-heading .primary span {
-    max-width: 56px;
+    max-width: none;
     white-space: normal;
-    text-align: left;
+    text-align: center;
   }
   .miniapp-root .overview-progress .progress-center {
     gap: 8px;
