@@ -976,6 +976,7 @@ function recKey(r) {
 let conferenceStatus = "", conferenceLoading = false,
   conferenceDraft = null,
   conferenceFilter = "todos",
+  conferenceStatusFilter = "todos",
   conferenceQuery = "";
 const conferenceKey =
   "cyara:conference:v2:" + String(window.hsbBoot.account?.user?.id || "bootstrap");
@@ -1004,6 +1005,7 @@ function conferenceNextPending() {
   const pending = conferenceDraft?.recs.find((row) => row.confirmed === null);
   if (!pending) return;
   conferenceFilter = "todos";
+  conferenceStatusFilter = "todos";
   conferenceQuery = "";
   conferenceRefresh();
   const input = document.querySelector(
@@ -1012,17 +1014,26 @@ function conferenceNextPending() {
   input?.scrollIntoView({ block: "center" });
   input?.focus({ preventScroll: true });
 }
+function matchesConferenceStatus(row) {
+  return conferenceStatusFilter === "todos" ||
+    (conferenceStatusFilter === "pendentes" && row.confirmed === null) ||
+    (conferenceStatusFilter === "faltas" && row.confirmed === 0);
+}
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const q = norm(conferenceQuery.trim());
   const rows = conferenceDraft.recs.filter(
     (r) =>
       (conferenceFilter === "todos" ||
-        conferenceCategory(r) === conferenceFilter) &&
+        conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
       (!q || norm(r.code + " " + r.name).includes(q)),
   );
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end"><p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button></div>`;
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p><div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div><div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+<option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
+<option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
+<option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end"><p>Ao finalizar, somente as quantidades recebidas são somadas aos saldos. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button></div>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1067,6 +1078,12 @@ function conferenceUpdateProgress(code) {
   const selector = `[data-conference-code="${CSS.escape(code)}"]`;
   const row = current.querySelector(selector);
   const updated = rendered.content.querySelector(selector);
+  if (!updated) {
+    row.remove();
+    if (!current.querySelector(".conference-row"))
+      current.querySelector(".conference-list").textContent = "Nenhum item neste filtro.";
+    return;
+  }
   row.querySelector(".conference-item-status").textContent = updated.querySelector(".conference-item-status").textContent;
   row.querySelector("input[type=checkbox]").checked = updated.querySelector("input[type=checkbox]").checked;
   row.querySelector("input[type=number]").value = updated.querySelector("input[type=number]").value;
@@ -1088,6 +1105,7 @@ async function conferenceLoad(input) {
     conferenceDraft = data;
     conferenceStore();
     conferenceFilter = "todos";
+    conferenceStatusFilter = "todos";
     conferenceQuery = "";
     render();
     const unknown = data.unknown ? ` ${data.unknown} códigos sem cadastro. Quantidades positivas nesses códigos precisam de cadastro antes de concluir.` : "";
