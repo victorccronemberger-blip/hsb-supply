@@ -283,7 +283,7 @@ export default function MiniApp() {
         match &&
         (filter === "Todos" ||
           (filter === "Crítico" && row.critical) ||
-          (filter === "A conferir" && row.validation) ||
+          (filter === "A conferir" && (row.validation || row.status === "A conferir")) ||
           (filter === "Divergência" &&
             !row.physicalUncounted &&
             Number.isFinite(row.system) &&
@@ -700,6 +700,7 @@ export default function MiniApp() {
                     ),
                   )}
                 </div>
+                <p role="status" className="mini-subcopy">{fmt(matches.length)} {matches.length === 1 ? "material encontrado" : "materiais encontrados"}</p>
                 <div className="mini-material-list">
                   {matches.slice(0, limit).map((row) => (
                     <MaterialCard
@@ -710,9 +711,13 @@ export default function MiniApp() {
                   ))}
                 </div>
                 {!matches.length && (
-                  <p className="empty">
-                    Nenhum material encontrado. Tente código ou P12.
-                  </p>
+                  <div className="empty">
+                    <p>Tente outro código ou nome, ou volte à lista completa.</p>
+                    <button type="button" className="subtle-button" onClick={() => {
+                      setSearch("");
+                      setFilter("Todos");
+                    }}>Limpar busca e filtros</button>
+                  </div>
                 )}
                 {limit < matches.length && (
                   <button
@@ -1111,25 +1116,7 @@ export default function MiniApp() {
                     Físico atual <b>{fmt(editing.physical)}</b>
                   </span>
                 </div>
-                {editor.mode === "entry" && amount !== "" && (
-                  <p className="calculation-result">
-                    Após a entrada · Sistêmico{" "}
-                    {fmt((editing.system ?? 0) + Number(amount))} · Físico{" "}
-                    {fmt((editing.physical ?? 0) + Number(amount))}
-                  </p>
-                )}
-                {editor.mode === "entry" && (
-                  <p className="mini-subcopy">
-                    Registre cada recebimento uma única vez: pela entrada manual
-                    ou pela importação do espelho.
-                  </p>
-                )}
-                {editor.mode === "physical-count" && (
-                  <p className="mini-subcopy">
-                    A contagem registra o saldo físico final. O saldo sistêmico
-                    tem atualização independente.
-                  </p>
-                )}
+                <MovementPreview mode={editor.mode} item={editing} amount={amount} />
                 {error && (
                   <p role="alert" className="form-error">
                     {error}
@@ -1218,6 +1205,38 @@ export default function MiniApp() {
         </Sheet>
       </div>
     </MotionConfig>
+  );
+}
+const movementHelp = {
+  entry: "Soma a quantidade aos dois saldos. Se você já lançou pelo espelho, use o histórico para conferir.",
+  "physical-count": "Define o saldo físico final para a data informada. Zero confirma que o físico está vazio.",
+  withdrawal: "Subtrai a quantidade do saldo físico.",
+  "system-count": "Define o saldo sistêmico final para a data informada.",
+  "system-debit": "Subtrai a quantidade do saldo sistêmico.",
+};
+function MovementPreview({ mode, item, amount }) {
+  const quantity = Number(amount);
+  const isCount = mode.endsWith("count");
+  const fields = mode === "entry"
+    ? [["Sistêmico", item.system], ["Físico", item.physical]]
+    : ["physical-count", "withdrawal"].includes(mode)
+      ? [["Físico", item.physical]]
+      : [["Sistêmico", item.system]];
+  const entered = String(amount).trim() !== "" && Number.isFinite(quantity) &&
+    (isCount ? quantity >= 0 : quantity > 0);
+  return (
+    <>
+      <p className="mini-subcopy">{movementHelp[mode]}</p>
+      {entered && <div className="calculation-result" aria-live="polite">
+        <strong>Saldo após salvar</strong>
+        {fields.map(([label, current]) => {
+          const result = isCount ? quantity : mode === "entry" ? (current ?? 0) + quantity :
+            Number.isFinite(current) ? current - quantity : null;
+          return <div key={label}>{label} · {result === null ? "Saldo atual desconhecido" :
+            result < 0 ? "Quantidade maior que o saldo disponível" : fmt(result)}</div>;
+        })}
+      </div>}
+    </>
   );
 }
 function MaterialCard({ row, onClick }) {
