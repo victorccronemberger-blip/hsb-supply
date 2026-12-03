@@ -264,12 +264,33 @@ function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
 const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay,
-  receivingModes, invoiceReference, validConferenceNotes, invoiceQuantity, invoiceSum, invoiceReceived } = window.hsbReceiptRules;
+  receivingModes, invoiceReference, validConferenceNotes, invoiceQuantity, invoiceSum, invoiceReceived,
+  latestReceipts, hasReceiptShortfall, stocktakeClosingDifference, attentionSourceKey, validAttentionSources } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
-  let active = new Map();
-  for (const r of state.receipts) active.set(receiptIdentity(r), r);
-  return [...active.values()];
+  return latestReceipts(state.receipts);
+}
+let shortageCache;
+function recurringShortages() {
+  const today = day();
+  if (shortageCache?.rows === state.receipts && shortageCache.size === state.receipts.length && shortageCache.day === today)
+    return shortageCache.materials;
+  const first = new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10);
+  const materials = new Map();
+  for (const row of activeReceipts()) {
+    if (!row.conference || !row.loaded || row.day < first || row.day > today || !hasReceiptShortfall(row)) continue;
+    const records = materials.get(row.code) ?? [];
+    records.push({ kind: "receipt", day: row.day, event: row.event || "principal", loaded: row.loaded });
+    materials.set(row.code, records);
+  }
+  for (const records of materials.values()) records.sort((a, b) => b.day.localeCompare(a.day) || b.loaded.localeCompare(a.loaded));
+  shortageCache = { rows: state.receipts, size: state.receipts.length, day: today, materials };
+  return materials;
+}
+function criticalEvidence(code, entries) {
+  if (!entries || entries.length < 2 || printing) return "";
+  return `<div class="stock-exception"><small>${entries.length} manobras com falta ou parcial em 30 dias</small>
+    <a class="btn operation-context-link" target="_top" href="${attentionLink(code, entries.slice(0, 5))}">Acompanhar faltas</a></div>`;
 }
 function receiptStatus(r) {
   return !number(r.requested) || !number(r.confirmed)
@@ -378,6 +399,7 @@ function eligibleRows(rows) {
       );
   else a = a.sort((x, y) => x.name.localeCompare(y.name));
   if (filter === "critical") a = a.filter((x) => x.critical);
+  if (filter === "recurring") a = a.filter((x) => (recurringShortages().get(x.code)?.length ?? 0) >= 2);
   if (filter === "zero") a = a.filter((x) => x.monitored && x.stock === 0);
   if (filter === "unmon") a = a.filter((x) => !x.monitored);
   if (filter === "missingphysical") a = a.filter((x) => !number(x.f));
@@ -429,7 +451,7 @@ function stockView(rows) {
           ["old", "Prazo vencido"],
         ]
       : current === "critical"
-        ? [["all", "Todos os críticos"]]
+        ? [["all", "Todos os críticos"], ["recurring", "Com faltas recorrentes"]]
         : [
             ["all", "Todos os materiais"],
             ["mon", "Monitorados"],
@@ -452,6 +474,7 @@ function stockTable(rows) {
   let a = eligibleRows(rows);
   page = Math.min(page, Math.max(1, Math.ceil(a.length / pageSize)));
   let slice = printing ? a : a.slice((page - 1) * pageSize, page * pageSize);
+  const shortages = current === "critical" ? recurringShortages() : null;
   let headers = [
     "Código / P12",
     "Descrição oficial",
@@ -468,7 +491,7 @@ function stockTable(rows) {
   let html = slice
     .map(
       (x) =>
-        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span></td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
+        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span>${criticalEvidence(x.code, shortages?.get(x.code))}</td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
     )
     .join("");
   return `<p class="muted" role="status">${fmt(a.length)} ${a.length === 1 ? "material encontrado" : "materiais encontrados"}</p>` + table(headers, html) + pagination(a.length);
@@ -561,7 +584,9 @@ function navigate(v, context = {}) {
   if (v === "attention") {
     attentionContext = map.has(context.code) ? context.code : "";
     attentionCode = "";
-    attentionTab = state.attention?.find((entry) => entry.code === attentionContext)?.done ? "done" : "pending";
+    attentionEvidence = parseAttentionEvidence(context.evidence);
+    attentionTab = ["mine", "overdue"].includes(context.attention) ? context.attention :
+      !attentionEvidence.length && state.attention?.find((entry) => entry.code === attentionContext)?.done ? "done" : "pending";
   }
   if (v === "conference") {
     if (map.has(context.code)) {
@@ -574,7 +599,10 @@ function navigate(v, context = {}) {
   filter = "all";
   page = 1;
   render();
-  if (v === "attention" && attentionContext && hasAccess("inventory.write")) selectAttentionMaterial(attentionContext, false);
+  if (v === "attention" && hasAccess("inventory.write")) {
+    if (attentionContext) selectAttentionMaterial(attentionContext, false);
+    void loadAttentionTeam();
+  }
   if (v === "stocktake") void loadStocktake(context.session, context.code);
   if (v === "conference") {
     void loadConferenceDrafts().then(() => {
@@ -1230,10 +1258,37 @@ function suggestConferenceEvent() {
   conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
 let attentionTab = "pending", attentionCode = "", attentionContext = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
+let attentionEvidence = [], attentionTeam = null;
 function materialLink(path, params) {
   const base = location.hostname === "api.cyara.com.br" ? "https://cyara.com.br" : "";
   const query = new URLSearchParams(params).toString();
   return esc(base + "/miniapp/#" + path + (query ? "?" + query : ""));
+}
+function attentionLink(code, sources) {
+  return materialLink("module/attention", { code, evidence: JSON.stringify(sources) });
+}
+function parseAttentionEvidence(value) {
+  try {
+    const entries = JSON.parse(value || "[]");
+    return validAttentionSources(entries) && entries.length <= 5 ? entries : [];
+  } catch { return []; }
+}
+function attentionSourceLinks(sources) {
+  return sources?.length ? `<ul class="attention-origins">${sources.map((source) => {
+    const stocktake = source.kind === "stocktake";
+    const href = stocktake ? materialLink("module/stocktake", { session: source.id }) : materialLink("module/email", {
+      report: JSON.stringify([source.day, source.event, source.loaded]),
+    });
+    const label = stocktake ? "Ver inventário aprovado" : `Manobra ${source.event} · ${br(source.day)}`;
+    return `<li><a class="btn operation-context-link" target="_top" href="${href}">${esc(label)}</a></li>`;
+  }).join("")}</ul>` : "";
+}
+function attentionMetadata(entry) {
+  return [entry.assignee?.name ? "Responsável " + entry.assignee.name : "", entry.due ?
+    `${!entry.done && entry.due < day() ? "Prazo vencido" : "Prazo"} ${br(entry.due)}` : ""].filter(Boolean).join(" · ");
+}
+function attentionVersion(entry) {
+  return entry ? entry.version ?? 1 : 0;
 }
 let indexedAttention = null, trackedAttention = new Map();
 const noAttention = [];
@@ -1273,7 +1328,7 @@ function attentionBanner(items, showFilter = false) {
   return unavailable + `<section class="attention-alert" role="status" aria-label="Itens de Atenção na manobra">
     <h3>${items.length === 1 ? "1 item de Atenção na manobra" : items.length + " itens de Atenção na manobra"}</h3>
     <ul>${items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.code)}</strong>
-      ${item.note ? `<span>${esc(item.note)}</span>` : ""}</li>`).join("")}</ul>
+      ${item.note ? `<span>${esc(item.note)}</span>` : ""}${attentionMetadata(item) ? `<span>${esc(attentionMetadata(item))}</span>` : ""}</li>`).join("")}</ul>
     ${showFilter ? '<button type="button" class="btn" onclick="conferenceStatusFilter=\'attention\';conferenceRefresh()">Filtrar itens de Atenção</button>' : ""}
     </section>`;
 }
@@ -1293,7 +1348,15 @@ function attentionView() {
   const list = state.attention ?? [];
   const done = attentionTab === "done";
   const writable = hasAccess("inventory.write");
-  const visible = list.filter((entry) => (!attentionContext || entry.code === attentionContext) && entry.done === done);
+  const owner = window.hsbBoot.account?.user?.id;
+  const mine = (entry) => Boolean(owner && !entry.done && entry.assignee?.id === owner);
+  const overdue = (entry) => !entry.done && entry.due && entry.due < day();
+  const visible = list.filter((entry) => (!attentionContext || entry.code === attentionContext) && entry.done === done &&
+    (attentionTab !== "mine" || mine(entry)) && (attentionTab !== "overdue" || overdue(entry)));
+  const tabs = [["pending", "Pendentes", list.filter((entry) => !entry.done).length],
+    ...(owner ? [["mine", "Minhas", list.filter(mine).length]] : []), ["overdue", "Atrasadas", list.filter(overdue).length],
+    ["done", "Concluídos", list.filter((entry) => entry.done).length]];
+  const editing = list.find((entry) => entry.code === attentionCode);
   return `<section class="panel attention-panel">
     <h1>Atenção</h1><p>Acompanhe materiais por código. Quando um item pendente aparecer numa manobra, a conferência vai destacar o que precisa ser verificado.</p>
     ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
@@ -1304,33 +1367,70 @@ function attentionView() {
       <p id="attention-selected" aria-live="polite">${attentionCode ? esc(attentionCode + " · " + map.get(attentionCode)?.name) : ""}</p>
       <label>O que precisa ser conferido? <span class="muted">(opcional)</span>
         <textarea id="attention-note" maxlength="240" rows="2" placeholder="Ex.: verificar o lote e avisar a coordenação"></textarea></label>
+      <div class="formgrid"><div><label for="attention-assignee">Responsável</label>
+      <select id="attention-assignee" ${attentionTeam ? "" : "disabled"}>${attentionAssigneeOptions(editing?.assignee)}</select></div>
+      <div><label for="attention-due">Prazo</label><input id="attention-due" type="date" value="${esc(editing?.due ?? "")}"></div></div>
+      ${attentionEvidence.length ? `<div id="attention-new-evidence"><p>${editing?.done ? "Guardar reabre esta pendência." : "As referências abaixo serão vinculadas ao material."}</p>${attentionSourceLinks(attentionEvidence)}</div>` : ""}
       <button class="btn primary" type="submit" id="attention-save" ${attentionCode ? "" : "disabled"}>Guardar na lista</button>
     </form>` : ""}
     <p id="attention-status" role="status"></p>
     <div class="actions" aria-label="Filtrar checklist">
-      <button class="btn ${!done ? "primary" : ""}" type="button" aria-pressed="${!done}" onclick="setAttentionTab('pending')">Pendentes · ${list.filter((entry) => !entry.done).length}</button>
-      <button class="btn ${done ? "primary" : ""}" type="button" aria-pressed="${done}" onclick="setAttentionTab('done')">Concluídos · ${list.filter((entry) => entry.done).length}</button>
+      ${tabs.map(([tab, label, count]) => `<button class="btn ${tab === attentionTab ? "primary" : ""}" type="button" aria-pressed="${tab === attentionTab}" onclick="setAttentionTab('${tab}')">${label} · ${count}</button>`).join("")}
     </div>
     <ul class="attention-checklist">${visible
-      .sort((a, b) => b.at.localeCompare(a.at))
+      .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || (b.updatedAt ?? b.at).localeCompare(a.updatedAt ?? a.at))
       .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
-        <small>Código ${esc(entry.code)} · ${time(entry.at)}</small>
-        ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}<a class="btn operation-context-link" target="_top" href="${materialLink('item/' + entry.code, {})}">Ver material</a></div>
+        <small>Código ${esc(entry.code)} · ${time(entry.updatedAt ?? entry.at)}</small>
+        ${attentionMetadata(entry) ? `<small>${esc(attentionMetadata(entry))}</small>` : ""}${entry.note ? `<p>${esc(entry.note)}</p>` : ""}
+        ${entry.sources?.length ? `<details><summary>${entry.sources.length} referência(s) de origem</summary>${attentionSourceLinks(entry.sources)}</details>` : ""}
+        <a class="btn operation-context-link" target="_top" href="${materialLink('item/' + entry.code, {})}">Ver material</a></div>
         ${writable ? `<label class="attention-check"><input type="checkbox" ${entry.done ? "checked" : ""} onchange="toggleAttention(this,'${esc(entry.code)}')">Concluído</label>
         <button type="button" class="btn" onclick="selectAttentionMaterial('${esc(entry.code)}')">Editar orientação</button>` : ""}</li>`).join("") ||
         `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
     </section>`;
 }
+function attentionAssigneeOptions(selected) {
+  const team = attentionTeam ?? [];
+  const inactive = selected && !team.some(({ id }) => id === selected.id) ?
+    `<option value="${esc(selected.id)}" selected>${esc(selected.name)}</option>` : "";
+  return `<option value="">Sem responsável</option>${inactive}${team.map((user) =>
+    `<option value="${esc(user.id)}" ${user.id === selected?.id ? "selected" : ""}>${esc(user.name)}${user.cargo ? " · " + esc(user.cargo) : ""}</option>`).join("")}`;
+}
+async function loadAttentionTeam() {
+  try {
+    const response = await hsbFetch("/api/attention/team", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return;
+    ({ users: attentionTeam } = await response.json());
+    if (current !== "attention" || !$("attention-assignee")) return;
+    const select = $("attention-assignee");
+    const selected = (state.attention ?? []).find((entry) => entry.code === attentionCode)?.assignee;
+    const value = select.value || selected?.id || "";
+    select.innerHTML = attentionAssigneeOptions(selected);
+    select.value = value;
+    select.disabled = false;
+  } catch {}
+}
+function attentionFormDraft() {
+  return { note: $("attention-note")?.value, due: $("attention-due")?.value, assignee: $("attention-assignee")?.value };
+}
+function restoreAttentionForm(values) {
+  if (!attentionCode || values.note === undefined || !$("attention-note")) return;
+  $("attention-query").value = attentionCode;
+  $("attention-note").value = values.note;
+  $("attention-due").value = values.due;
+  if ([...$("attention-assignee").options].some((option) => option.value === values.assignee)) $("attention-assignee").value = values.assignee;
+}
 function setAttentionTab(tab) {
-  const note = $("attention-note")?.value;
+  const input = attentionFormDraft();
   attentionTab = tab;
   render();
-  if (note != null) $("attention-note").value = note;
+  restoreAttentionForm(input);
 }
 function searchAttentionMaterial() {
   const term = norm($("attention-query").value.trim());
   const options = $("attention-options");
   attentionCode = "";
+  if ($("attention-new-evidence")) $("attention-new-evidence").hidden = true;
   $("attention-save").disabled = true;
   $("attention-selected").textContent = "";
   if (!term) {
@@ -1347,11 +1447,15 @@ function selectAttentionMaterial(code, focus = true) {
   const item = map.get(code);
   if (!item) return;
   attentionCode = code;
+  if ($("attention-new-evidence")) $("attention-new-evidence").hidden = code !== attentionContext;
   $("attention-query").value = code;
   $("attention-options").replaceChildren();
   $("attention-selected").textContent = code + " · " + item.name;
   $("attention-save").disabled = false;
-  $("attention-note").value = (state.attention ?? []).find((entry) => entry.code === code)?.note ?? "";
+  const entry = (state.attention ?? []).find((row) => row.code === code);
+  $("attention-note").value = entry?.note ?? "";
+  $("attention-due").value = entry?.due ?? "";
+  $("attention-assignee").innerHTML = attentionAssigneeOptions(entry?.assignee);
   if (focus) $("attention-note").focus();
 }
 async function updateAttention(change) {
@@ -1372,16 +1476,17 @@ async function updateAttention(change) {
     }
     mirrorAttention = null;
     attentionCode = "";
+    attentionEvidence = [];
     attentionTab = change.done ? "done" : "pending";
     render();
     if ($("attention-status")) $("attention-status").textContent = "Checklist atualizada.";
     return true;
   } catch (error) {
     if (error.status === 409) {
-      const oldNote = $("attention-note")?.value;
+      const input = attentionFormDraft();
       await reloadOperationalState().then(() => {
         render();
-        if (attentionCode && oldNote !== undefined && $("attention-note")) $("attention-note").value = oldNote;
+        restoreAttentionForm(input);
       }).catch(() => {});
     }
     if ($("attention-status")) $("attention-status").textContent = error.message;
@@ -1393,14 +1498,19 @@ async function updateAttention(change) {
 function saveAttentionForm(event) {
   event.preventDefault();
   if (!attentionCode) return;
-  const note = $("attention-note").value;
-  const done = (state.attention ?? []).find((entry) => entry.code === attentionCode)?.done ?? false;
-  void updateAttention({ code: attentionCode, note, done });
+  const entry = (state.attention ?? []).find((row) => row.code === attentionCode);
+  const select = $("attention-assignee");
+  const evidence = attentionCode === attentionContext ? attentionEvidence : [];
+  void updateAttention({ code: attentionCode, note: $("attention-note").value,
+    done: evidence.length ? false : entry?.done ?? false, expectedVersion: attentionVersion(entry),
+    due: $("attention-due").value || null, ...(select.disabled ? {} : { assigneeId: select.value || null }), evidence,
+  });
 }
 async function toggleAttention(input, code) {
   const done = input.checked;
   input.disabled = true;
-  if (!(await updateAttention({ code, done }))) input.checked = !done;
+  const entry = (state.attention ?? []).find((row) => row.code === code);
+  if (!(await updateAttention({ code, done, expectedVersion: attentionVersion(entry) }))) input.checked = !done;
   input.disabled = false;
 }
 function conferenceCategory(r) {
@@ -2481,6 +2591,7 @@ function stocktakeList() {
     ${canCorrect ? `<div class="stocktake-line-actions"><button type="button" class="btn" onclick="removeStocktakePhoto('${esc(photo.id)}')">Remover item</button></div>` : ""}</article>`);
   const identified = stocktakeRows().map((entry) => {
     const summary = stocktakeStatus(entry);
+    const approvedDifference = stocktakeSession.review?.status === "approved" ? stocktakeClosingDifference(entry) : null;
     return `<article class="stocktake-line"><div><small>${esc(entry.code)}</small><strong>${esc(entry.name)}</strong>
       ${entry.countedBy ? `<small>Último registro por ${esc(entry.countedBy)}</small>` : ""}
       ${photoCounts.has(entry.code) ? `<small>Fotos anexadas: ${photoCounts.get(entry.code)}</small>` : ""}
@@ -2489,6 +2600,8 @@ function stocktakeList() {
       <div><dt>Diferença</dt><dd>${summary.delta > 0 ? "+" : ""}${stocktakeQty(summary.delta)}</dd></div></dl>
       <div><span class="stocktake-tag ${summary.tone}">${summary.state}</span><p>${summary.action}</p>
       ${stocktakeChanged(entry) ? "<small>Sistêmico mudou após a abertura.</small>" : ""}
+      ${approvedDifference ? `<small>Diferença no fechamento ${stocktakeQty(approvedDifference)}</small>
+        <a class="btn operation-context-link" target="_top" href="${attentionLink(entry.code, [{ kind: "stocktake", id: stocktakeSession.id }])}">Acompanhar divergência</a>` : ""}
       ${canCorrect ? `<div class="stocktake-line-actions">
         <button type="button" class="btn" onclick="chooseStocktakeCode('${esc(entry.code)}',true)">Corrigir total</button>
         <button type="button" class="btn" onclick="removeStocktakeItem('${esc(entry.code)}')">Remover item</button>
