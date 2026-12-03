@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Atualizar Cyara</title>
+  <style>
+    body { margin: 0; padding: 24px; font: 16px/1.5 system-ui,sans-serif; color: #233b57; background: #f5f8fc; }
+    main { max-width: 34rem; margin: 10vh auto; padding: 24px; background: white; border: 1px solid #d7e2ee; border-radius: 14px; }
+    h1 { margin: 0; font-size: 1.5rem; }
+    a { display: inline-flex; align-items: center; min-height: 44px; color: #214d89; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Atualizando o Cyara</h1>
+    <p id="status" role="status">Carregando a versão publicada…</p>
+    <a id="return" href="/miniapp/#module/conference">Abrir a Conferência</a>
+  </main>
+  <script>
+    (async () => {
+      const route = new URLSearchParams(location.search).get("voltar");
+      const target = new URL("/miniapp/", location.origin);
+      target.searchParams.set("v", Date.now().toString());
+      target.hash = route?.startsWith("#") ? route : "#module/conference";
+      document.querySelector("#return").href = target.href;
+      const clear = [
+        "serviceWorker" in navigator && (async () => {
+          const registrations = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(registrations.filter((reg) =>
+            new URL(reg.scope).pathname === "/miniapp/").map((reg) => reg.unregister()));
+        })(),
+        "caches" in window && (async () => {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter((key) => key.startsWith("cyara-mini-")).map((key) => caches.delete(key)));
+        })(),
+      ];
+      await Promise.race([Promise.allSettled(clear), new Promise((resolve) => setTimeout(resolve, 3500))]);
+      document.querySelector("#status").textContent = "Abrindo o aplicativo…";
+      location.replace(target.href);
+    })();
+  </script>
+</body>
+</html>
