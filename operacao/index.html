@@ -813,12 +813,93 @@
           background: var(--bg); color: var(--ink);
         }
       }
+      .attention-panel form {
+        display: grid;
+        gap: 10px;
+        max-width: 580px;
+        margin: 18px 0;
+      }
+      .attention-panel label {
+        display: grid;
+        gap: 4px;
+      }
+      .attention-panel #attention-options {
+        display: grid;
+        gap: 6px;
+      }
+      .attention-panel #attention-options button {
+        text-align: left;
+        white-space: normal;
+      }
+      #attention-selected:empty, #attention-options:empty, #attention-status:empty {
+        display: none;
+      }
+      .attention-checklist {
+        display: grid;
+        gap: 8px;
+        list-style: none;
+        padding: 0;
+        margin: 14px 0 0;
+      }
+      .attention-checklist li {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 12px;
+        border: 1px solid #dce5ee;
+        border-radius: 10px;
+      }
+      .attention-checklist li > div {
+        flex: 1 1 235px;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .attention-checklist small, .attention-alert li span {
+        display: block;
+      }
+      .attention-checklist .attention-check {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 44px;
+      }
+      .attention-check input {
+        width: 20px;
+        height: 20px;
+        min-height: 0;
+      }
+      .attention-alert {
+        background: #fff7e0;
+        color: #654815;
+        border: 1px solid #e2ca86;
+        border-radius: 10px;
+        padding: 12px;
+        margin: 12px 0;
+        overflow-wrap: anywhere;
+      }
+      .attention-alert h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+      .attention-alert ul {
+        margin: 8px 0;
+        padding-left: 20px;
+      }
+      .conference-row.needs-attention {
+        border-inline-start: 4px solid #a5782b;
+      }
+      .conference-row .row-attention {
+        color: #654815;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
     </style>
     <meta name="theme-color" content="#102d42" />
-    <link rel="manifest" href="/assets/app.webmanifest?v=c686790ac5a32ebe" />
-    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=c686790ac5a32ebe" />
-    <link rel="stylesheet" href="/assets/mobile.css?v=c686790ac5a32ebe" />
-  <script src="/assets/api.js?v=c686790ac5a32ebe"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=c686790ac5a32ebe"></head>
+    <link rel="manifest" href="/assets/app.webmanifest?v=80d2d8628a022fa2" />
+    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=80d2d8628a022fa2" />
+    <link rel="stylesheet" href="/assets/mobile.css?v=80d2d8628a022fa2" />
+  <script src="/assets/api.js?v=80d2d8628a022fa2"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=80d2d8628a022fa2"></head>
   <body>
     <aside class="app-sidebar" id="menu">
       <button id="close-menu" class="menu-close" aria-label="Fechar menu">
@@ -840,6 +921,8 @@
       <div class="navtitle">Operação</div>
       <button class="nav" data-view="inventory">
         ▤ <em>Cadastro e estoque</em></button
+      ><button class="nav" data-view="attention">
+        ◇ <em>Atenção</em></button
       ><button class="nav" data-view="batch">
         ＋ <em>Lançamento em lote</em></button
       ><button class="nav" data-view="receipts">⇥ <em>Recebimentos</em></button
@@ -908,6 +991,6 @@
       type="file"
       accept=".json,application/json"
     />
-    <script src="/assets/zxing-browser.min.js?v=c686790ac5a32ebe" defer></script><script src="/assets/camera.js?v=c686790ac5a32ebe" defer></script><script src="/assets/bootstrap.js?v=c686790ac5a32ebe" defer></script>
+    <script src="/assets/zxing-browser.min.js?v=80d2d8628a022fa2" defer></script><script src="/assets/camera.js?v=80d2d8628a022fa2" defer></script><script src="/assets/bootstrap.js?v=80d2d8628a022fa2" defer></script>
   </body>
 </html>
