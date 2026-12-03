@@ -1470,11 +1470,17 @@ function conferenceMaterialLinks(code) {
   </div></details>`;
 }
 function conferenceRefresh(keepFocus = false) {
-  const field = document.querySelector(".conference-filter input[type=search]");
+  const container = $("conference-content");
+  const field = container.querySelector(".conference-filter input[type=search]");
   const pos = field?.selectionStart;
-  document.getElementById("conference-content").innerHTML = conferenceRows();
+  const expanded = [...container.querySelectorAll(".conference-item-links[open]")]
+    .map((item) => item.closest("[data-conference-code]").dataset.conferenceCode);
+  container.innerHTML = conferenceRows();
+  for (const code of expanded) {
+    container.querySelector(`[data-conference-code="${CSS.escape(code)}"] .conference-item-links`)?.setAttribute("open", "");
+  }
   if (keepFocus) {
-    const next = document.querySelector(
+    const next = container.querySelector(
       ".conference-filter input[type=search]",
     );
     next?.focus();
