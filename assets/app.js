@@ -1165,7 +1165,7 @@ function persistConferenceDraft(draft = conferenceDraft) {
 }
 async function resumeConferenceDraft(selection) {
   const selected = selection || $("conference-saved-drafts").value;
-  if (!selected || conferenceLoading || conferenceSaving) return;
+  if (!selected || conferenceLoading || conferenceSaving || conferenceFinishPending) return;
   const [day, event] = selected.split("|");
   if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
     const same = conferenceDraft.date === day && conferenceEvent(conferenceDraft) === event;
@@ -1189,6 +1189,7 @@ async function resumeConferenceDraft(selection) {
   }
 }
 async function removeConferenceDraft() {
+  if (conferenceFinishPending) return;
   const selected = $("conference-saved-drafts").value;
   if (!selected || conferenceLoading || conferenceSaving) return;
   const [day, event] = selected.split("|");
@@ -1450,7 +1451,7 @@ function conferenceBlockReason(draft) {
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const rows = visibleConferenceRows();
-  const readOnly = Boolean(conferenceBlockReason(conferenceDraft));
+  const readOnly = Boolean(conferenceBlockReason(conferenceDraft) || conferenceFinishPending);
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
   const tracked = attentionMatches(conferenceDraft.recs);
   const index = attentionIndex();
@@ -1488,7 +1489,7 @@ function conferenceRefresh(keepFocus = false) {
   }
 }
 function conferenceSet(code, value) {
-  if (conferenceSaving) return conferenceRefresh();
+  if (conferenceSaving || conferenceFinishPending) return conferenceRefresh();
   const row = conferenceDraft.recs.find((r) => r.code === code);
   const n = value.trim() === "" ? null : asNum(value);
   if (
@@ -1504,7 +1505,7 @@ function conferenceSet(code, value) {
   conferenceUpdateProgress(code);
 }
 function conferenceMissing(code, checked) {
-  if (conferenceSaving) return conferenceRefresh();
+  if (conferenceSaving || conferenceFinishPending) return conferenceRefresh();
   const row = conferenceDraft.recs.find((r) => r.code === code);
   if (checked) row.confirmed = 0;
   else if (row.confirmed === 0) row.confirmed = null;
@@ -1531,7 +1532,7 @@ function conferenceUpdateProgress(code) {
 }
 async function conferenceLoad(input) {
   const file = input.files[0];
-  if (!file || conferenceLoading || conferenceSaving) return;
+  if (!file || conferenceLoading || conferenceSaving || conferenceFinishPending) return;
   conferenceLoading = true;
   conferenceMessage("Lendo a planilha…");
   try {
@@ -1576,125 +1577,92 @@ async function conferenceLoad(input) {
     input.value = "";
   }
 }
-let conferenceSaving = false;
-function auditOperationId(event) {
+let conferenceSaving = false, conferenceFinishPending = null;
+const conferenceFinishKey = conferenceKey + ":finish";
+try { conferenceFinishPending = JSON.parse(sessionStorage.getItem(conferenceFinishKey) || "null"); } catch {}
+function setConferenceFinishPending(payload) {
+  conferenceFinishPending = payload;
   try {
-    return JSON.parse(event.detail).operationId || null;
-  } catch {
-    return null;
-  }
-}
-function receiptAuditDay(event) {
-  try {
-    const detail = JSON.parse(event.detail);
-    if (detail.day || detail.referencia) return detail.day || detail.referencia;
+    if (payload) sessionStorage.setItem(conferenceFinishKey, JSON.stringify(payload));
+    else sessionStorage.removeItem(conferenceFinishKey);
   } catch {}
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(event.at));
+}
+async function sendConferenceFinish(payload) {
+  const response = await hsbFetch("/api/conference-finish", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+    body: JSON.stringify(payload), signal: AbortSignal.timeout(15000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(Error(result.message || "O servidor não confirmou o fechamento."), { status: response.status, codes: result.codes });
+  if (result.day !== payload.day || result.event !== payload.event || !Number.isSafeInteger(result.revision))
+    throw Error("O servidor ainda não confirmou esta manobra.");
+  return result;
+}
+async function confirmConferenceFinish(payload) {
+  let result;
+  try { result = await sendConferenceFinish(payload); }
+  catch (error) {
+    if (error.status && error.status < 500) throw error;
+    result = await sendConferenceFinish(payload);
+  }
+  setConferenceFinishPending(null);
+  if (conferenceDraft?.date === result.day && conferenceEvent(conferenceDraft) === result.event) {
+    conferenceDraft = null;
+    conferenceStore();
+  }
+  if (window.parent !== window) window.parent.postMessage({ type: "cyara:state-saved", updatedAt: result.updatedAt }, location.origin);
+  await reloadOperationalState();
+  conferenceReportRef = JSON.stringify([result.day, result.event, result.updatedAt]);
+  setConferenceCloudMessage("");
+  conferenceMessage("Conferência salva. Gere a planilha preenchida no resultado abaixo.");
+  toast("Conferência salva e confirmada pelo servidor.");
 }
 async function conferenceFinish() {
-  if (conferenceSaving || failed || dirty) {
-    toast("Aguarde a sincronização antes de finalizar a conferência.");
+  if (conferenceSaving || failed || dirty) return;
+  let payload = conferenceFinishPending;
+  if (!payload && (!conferenceDraft || conferenceDraft.recs.some((row) => row.confirmed === null))) {
+    conferenceMessage("Confira todos os itens antes de finalizar.");
     return;
   }
-  if (
-    !conferenceDraft ||
-    conferenceDraft.recs.some((r) => r.confirmed === null)
-  ) {
-    toast("Confira todos os itens antes de finalizar.");
+  if (!payload && conferenceBlockReason(conferenceDraft)) {
+    conferenceMessage(conferenceBlockReason(conferenceDraft));
     return;
   }
-  const blockedReason = conferenceBlockReason(conferenceDraft);
-  if (blockedReason) {
-    conferenceMessage(blockedReason);
-    return;
-  }
-  const recs = conferenceDraft.recs;
-  const reset = receiptResetAt(state.audit);
-  const clearedEntries = new Set(state.audit.filter((event) => event.action === "Reversão de entrada física")
-    .map(auditOperationId).filter(Boolean));
-  const priorManual = state.audit.filter(
-    (a) =>
-      a.action === "Entrada manual" && !clearedEntries.has(auditOperationId(a)) &&
-      (!reset || Date.parse(a.at) > Date.parse(reset)) &&
-      recs.some((r) => r.confirmed > 0 && r.code === a.code && receiptAuditDay(a) === r.day),
-  );
-  if (priorManual.length) {
-    toast(
-      "Há entrada manual no mesmo dia para item da checklist. Revise antes de lançar para evitar duplicidade.",
-    );
-    return;
-  }
-  if (
-    !confirm(
-      "Finalizar a conferência e somar as quantidades recebidas ao saldo físico? Itens marcados como faltou registram zero recebido.",
-    )
-  )
-    return;
-  const afterCount = new Set(recs.filter((row) => row.confirmed > 0 &&
-    row.day === day() && physicalCountDay(map.get(row.code)) === row.day).map((row) => row.code));
-  if (afterCount.size && !confirm(
-    `${afterCount.size} itens tiveram contagem física hoje (${[...afterCount].slice(0, 5).join(", ")}). Confirme somente se todos esses itens chegaram depois da contagem e ainda não estão no saldo físico.`,
-  )) return;
   conferenceSaving = true;
-  $("conference-content").querySelector(".conference-end button").disabled = true;
   try {
-    const attentionReviewed = await reviewMirrorAttention(recs);
-    if (!attentionReviewed || current !== "conference") return;
-    if (!(await persistConferenceDraft())) {
-      conferenceMessage("A checklist precisa estar sincronizada para finalizar. Confira o rascunho da sua conta.");
-      return;
+    if (!payload) {
+      const draft = conferenceDraft;
+      const { recs } = draft;
+      if (!confirm("Finalizar a conferência e somar as quantidades recebidas ao saldo físico? Itens marcados como faltou registram zero recebido.")) return;
+      const afterCounts = recs.filter((row) => row.confirmed > 0 && row.day === day() && physicalCountDay(map.get(row.code)) === row.day)
+        .map((row) => ({ code: row.code, at: map.get(row.code).ft ?? null }));
+      if (afterCounts.length && !confirm(`${afterCounts.length} itens tiveram contagem física hoje. Confirme se chegaram depois da contagem e ainda não entraram no físico.`)) return;
+      const attentionReviewed = await reviewMirrorAttention(recs);
+      if (!attentionReviewed || current !== "conference" || draft !== conferenceDraft) return;
+      if (!(await persistConferenceDraft(draft)) || !draft.cloudVersion || draft.cloudDirty) {
+        conferenceMessage("Sincronize a checklist da sua conta antes de finalizar.");
+        return;
+      }
+      payload = { key: crypto.randomUUID(), day: draft.date, event: conferenceEvent(draft), version: draft.cloudVersion, attentionReviewed, afterCounts };
+      setConferenceFinishPending(payload);
     }
-    const at = stamp(),
-      p = conferenceDraft,
-      incoming = recs.map((row) => afterCount.has(row.code) ? { ...row, afterPhysicalCount: true } : row),
-      plan = planReceipts(state.items, state.receipts, incoming, at, { physicalOnly: true });
-    // Never report a received quantity as applied to the physical balance when a
-    // newer count or an unknown code prevents the receipt rule doing so.
-    const blocked = plan.receipts.filter(
-      (r) =>
-        r.confirmed > 0 &&
-        (!map.has(r.code) ||
-          r.credited?.f !== r.confirmed),
-    );
-    if (blocked.length) {
-      const sample = blocked
-        .slice(0, 5)
-        .map((r) => r.code)
-        .join(", ");
-      throw Error(
-        `Os materiais ${sample}${blocked.length > 5 ? " e outros" : ""} têm saldo contado na mesma data ou depois, ou não estão cadastrados. Confira-os antes de concluir: não foi alterado nenhum saldo.`,
-      );
-    }
-    for (const [code, item] of plan.changed) Object.assign(map.get(code), item);
-    state.receipts.push(...plan.receipts);
-    state.audit.push(...plan.audit);
-    if (plan.receipts.length)
-      state.batches.push({
-        day: p.date,
-        file: p.file,
-        count: plan.receipts.length,
-        loaded: at,
-      });
-    const saved = await save(false, attentionReviewed);
-    conferenceSaving = false;
-    if (saved) {
-      conferenceDraft = null;
-      conferenceStore();
-      setConferenceCloudMessage("");
-      conferenceReportRef = "";
-      conferenceMessage("Conferência salva. Gere a planilha preenchida no resultado abaixo.");
-      render();
-      toast("Conferência salva e confirmada pelo servidor.");
+    conferenceMessage("Confirmando o fechamento no servidor…");
+    if (current === "conference") render();
+    await confirmConferenceFinish(payload);
+  } catch (error) {
+    if (!conferenceFinishPending && payload) {
+      conferenceMessage("Fechamento confirmado. Atualize para abrir o resultado.");
+    } else if (error.status && error.status < 500) {
+      setConferenceFinishPending(null);
+      await reloadOperationalState().catch(() => {});
+      const details = error.codes?.length ? ` Códigos ${error.codes.slice(0, 8).join(", ")}.` : "";
+      conferenceMessage(error.message + details);
     } else {
-      render();
-      conferenceMessage("Gravação não confirmada. Seu rascunho está nesta aba. Atualize o estoque antes de tentar novamente.");
-      toast("Gravação não confirmada. O rascunho foi mantido.");
+      conferenceMessage(payload ? "A confirmação ainda não chegou. Use Verificar fechamento para consultar o mesmo envio." : error.message);
     }
-  } catch (e) {
-    conferenceMessage("Conferência não aplicada. " + e.message);
   } finally {
     conferenceSaving = false;
-    if (current === "conference" && conferenceDraft && !failed) conferenceRefresh();
+    if (current === "conference") render();
   }
 }
 function conferenceMessage(message) {
@@ -1869,6 +1837,8 @@ function recoverSavedConference() {
       persisted.loaded === first.loaded && receiptKey(persisted) === receiptKey(row);
   });
   if (!saved) return;
+  if (conferenceFinishPending?.day === conferenceDraft.date && conferenceFinishPending.event === conferenceEvent(conferenceDraft))
+    setConferenceFinishPending(null);
   conferenceDraft = null;
   conferenceStore();
   conferenceStatus = "Esta conferência já foi salva. Você pode consultar o resultado abaixo.";
@@ -1901,6 +1871,8 @@ function conferenceView() {
     </div>
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
+    ${conferenceFinishPending ? `<p>Envio em verificação · ${br(conferenceFinishPending.day)} · ${esc(conferenceFinishPending.event)}</p>
+      <button type="button" class="btn primary" onclick="conferenceFinish()" ${conferenceSaving ? "disabled" : ""}>Verificar fechamento</button>` : ""}
     <details><summary>Outra manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
