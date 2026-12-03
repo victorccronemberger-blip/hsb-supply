@@ -24,6 +24,7 @@ import {
   RefreshCw,
   ShieldCheck,
   NotebookPen,
+  ListChecks,
 } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import VisualDashboard, { SupplyGlyph } from "./VisualDashboard.jsx";
@@ -47,6 +48,7 @@ const modules = {
   import: ["Espelho já conferido", FileSpreadsheet, "Importe uma planilha com as quantidades já preenchidas."],
   receipts: ["Histórico de recebimentos", ArrowDownToLine, "Consulte as manobras e as quantidades recebidas."],
   inventory: ["Cadastro de materiais", NotebookPen, "Consulte códigos, saldos e parâmetros de consumo."],
+  attention: ["Atenção", ListChecks, "Acompanhe os materiais que precisam de revisão nas próximas manobras."],
   batch: ["Atualizar materiais em lote", SlidersHorizontal, "Registre saldos finais de vários códigos de uma vez."],
   critical: ["Lista crítica", Package, "Veja os itens abaixo da meta de estoque."],
   validation: ["Validação preventiva", ClipboardCheck, "Localize itens que precisam de nova conferência."],
@@ -57,7 +59,7 @@ const modules = {
 };
 const moduleGroups = [
   ["Recebimento", ["conference", "import", "receipts"]],
-  ["Estoque", ["inventory", "batch", "critical", "validation"]],
+  ["Estoque", ["attention", "inventory", "batch", "critical", "validation"]],
   ["Relatórios", ["email", "reports", "audit"]],
   ["Sistema", ["settings"]],
 ];
@@ -96,11 +98,9 @@ function ModuleMenu({ canOpen, navigate }) {
   );
 }
 const modes = {
-  entry: "Entrada física",
+  entry: "Entrada física (+)",
   "physical-count": "Contagem física",
-  withdrawal: "Retirada física",
-  "system-count": "Saldo sistêmico",
-  "system-debit": "Baixa sistêmica",
+  withdrawal: "Saída física (−)",
 };
 const fmt = (n) =>
   Number.isFinite(n)
@@ -132,6 +132,7 @@ function Workday({ snapshot, can, navigate }) {
   const registered = new Set(receipts.map((row) => row.day + "|" + (row.event || "principal")));
   const pending = drafts?.filter((draft) => !registered.has(draft.day + "|" + draft.event)).length;
   const latest = receipts[receipts.length - 1];
+  const attention = snapshot.state.attention?.filter((entry) => !entry.done).length ?? 0;
   const cards = [
     [FileSpreadsheet, "Saldo sistêmico", pdf ? "PDF de hoje gravado · " + displayTime(pdf.at) : "PDF de hoje pendente",
       can("inventory.write") ? "module/reports" : null],
@@ -141,6 +142,7 @@ function Workday({ snapshot, can, navigate }) {
     ].filter(Boolean).join(" · "), canConference ? "module/conference" : null],
     [Mail, "Relatório NS", latest ? "Última conferência · " + displayTime(latest.loaded) : "Aguardando uma conferência",
       latest ? "module/email/latest" : "module/email"],
+    [ListChecks, "Atenção", attention === 1 ? "1 material pendente" : attention + " materiais pendentes", "module/attention"],
   ];
   return (
     <section className="mini-workday" aria-labelledby="workday-heading">
@@ -989,7 +991,7 @@ export default function MiniApp() {
                     onClick={() => openMovement(selected, "entry")}
                   >
                     <Plus size={17} />
-                    Registrar entrada
+                    Registrar entrada (+)
                   </button>
                   <button
                     className="subtle-button"
@@ -1015,7 +1017,7 @@ export default function MiniApp() {
                     onClick={() => openMovement(selected, "withdrawal")}
                   >
                     <ArrowUpRight size={17} />
-                    Retirada física
+                    Registrar saída (−)
                   </button>
                 </div>
                 <dl className="properties">
@@ -1175,7 +1177,7 @@ export default function MiniApp() {
                 <p className="mini-subcopy">
                   {editing.id} · Confira unidade e data do lançamento.
                 </p>
-                <label>
+                {!editor.mode.endsWith("count") && <label>
                   Tipo de lançamento
                   <select
                     disabled={saving || Boolean(pending)}
@@ -1185,19 +1187,19 @@ export default function MiniApp() {
                       setAmount("");
                     }}
                   >
-                    {Object.entries(modes).map(([mode, label]) => (
+                    {Object.entries(modes).filter(([mode]) => !mode.endsWith("count")).map(([mode, label]) => (
                       <option key={mode} value={mode}>
                         {label}
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <label>
-                  Quantidade
+                  {editor.mode.endsWith("count") ? "Total contado" : "Quantidade movimentada"}
                   <input
                     type="number"
                     inputMode="decimal"
-                    min={editor.mode.endsWith("count") ? 0 : 0.000001}
+                    min={0}
                     step="any"
                     required
                     value={amount}
@@ -1326,17 +1328,13 @@ const movementHelp = {
   entry: "Soma a quantidade somente ao saldo físico. Se você já lançou pelo espelho, use o histórico para conferir.",
   "physical-count": "Define o saldo físico final para a data informada. Zero confirma que o físico está vazio.",
   withdrawal: "Subtrai a quantidade do saldo físico.",
-  "system-count": "Define o saldo sistêmico final para a data informada.",
-  "system-debit": "Subtrai a quantidade do saldo sistêmico.",
 };
 function MovementPreview({ mode, item, amount }) {
   const quantity = Number(amount);
   const isCount = mode.endsWith("count");
-  const fields = mode === "entry"
-    ? [["Físico", item.physical]]
-    : ["physical-count", "withdrawal"].includes(mode)
-      ? [["Físico", item.physical]]
-      : [["Sistêmico", item.system]];
+  const add = mode === "entry";
+  const current = item.physical ?? (add ? 0 : null);
+  const result = isCount ? quantity : current === null ? null : current + (add ? quantity : -quantity);
   const entered = String(amount).trim() !== "" && Number.isFinite(quantity) &&
     (isCount ? quantity >= 0 : quantity > 0);
   return (
@@ -1344,12 +1342,10 @@ function MovementPreview({ mode, item, amount }) {
       <p className="mini-subcopy">{movementHelp[mode]}</p>
       {entered && <div className="calculation-result" aria-live="polite">
         <strong>Saldo após salvar</strong>
-        {fields.map(([label, current]) => {
-          const result = isCount ? quantity : mode === "entry" ? (current ?? 0) + quantity :
-            Number.isFinite(current) ? current - quantity : null;
-          return <div key={label}>{label} · {result === null ? "Saldo atual desconhecido" :
-            result < 0 ? "Quantidade maior que o saldo disponível" : fmt(result)}</div>;
-        })}
+        <div>{result === null ? "Saldo físico atual desconhecido" :
+          result < 0 ? "Quantidade maior que o saldo disponível" :
+          isCount ? "Físico · " + fmt(result) :
+            `Físico · ${fmt(current)} ${add ? "+" : "−"} ${fmt(quantity)} = ${fmt(result)}`}</div>
       </div>}
     </>
   );
