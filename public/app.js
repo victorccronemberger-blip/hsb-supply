@@ -1017,7 +1017,10 @@ async function readManobra(file, event = "principal", conference = false, includ
     );
   if (event !== "principal") for (const r of recs) r.event = event;
   const data = { date, recs, unknown, missing, file: file.name };
-  if (includeWorkbook) data.parts = { archive: get.entries, target, sheet: d, book: w, lines, cells: rs };
+  if (includeWorkbook) {
+    const types = await get("[Content_Types].xml");
+    data.parts = { archive: get.entries, target, sheet: d, book: w, rel, types: types ? xml(types) : null, lines, cells: rs };
+  }
   return data;
 }
 function receiptBeforeReset(date) {
@@ -1706,6 +1709,15 @@ async function generateConferenceWorkbook(file) {
         }))
       throw Error("Este arquivo tem data ou itens diferentes da conferência. Selecione o espelho usado originalmente.");
     const filled = fillConferenceWorkbook(source, rows, file.name);
+    const generated = await unzip(await filled.blob.arrayBuffer());
+    const checkedSheet = xml(await generated(source.parts.target));
+    const values = new Map(nodes(checkedSheet, "c").map((cell) => [cell.getAttribute("r"), first(cell, "v")?.textContent]));
+    for (const [code, row] of rows) {
+      const address = filled.column + source.parts.lines.get(code);
+      const value = values.get(address);
+      if (value == null || Number(value) !== row.confirmed)
+        throw Error("A verificação do arquivo gerado falhou na célula " + address + ". A planilha não foi baixada.");
+    }
     download(filled.blob, filled.name);
     pick.hidden = true;
     output.textContent = `Planilha gerada com ${report.recs.length} quantidades conferidas.`;
@@ -2272,12 +2284,24 @@ function zipStore(files, type = "application/vnd.openxmlformats-officedocument.s
   return new Blob([...parts, ...central, end], { type });
 }
 function fillConferenceWorkbook(source, confirmed, filename) {
-  const { archive, target, sheet, book, lines, cells } = source.parts;
+  const { archive, target, sheet, book, rel, types, lines, cells } = source.parts;
   const heading = cells.get(8);
   const candidates = Object.keys(heading).filter((column) => norm(heading[column]).trim() === "confirmacao");
   if (candidates.length > 1 || (!candidates.length && String(heading.K ?? "").trim()))
     throw Error("A coluna de Confirmação não está identificada de forma única. Confira o cabeçalho da aba Manobra.");
   const column = candidates[0] || "K";
+  const replaced = new Set([...lines.values()].map((line) => column + line));
+  const shared = new Set();
+  for (const cell of nodes(sheet, "c")) {
+    if (!replaced.has(cell.getAttribute("r"))) continue;
+    const formula = first(cell, "f");
+    if (["array", "dataTable"].includes(formula?.getAttribute("t")))
+      throw Error("A coluna de Confirmação contém uma fórmula que abrange outras células.");
+    if (formula?.getAttribute("t") === "shared") shared.add(formula.getAttribute("si"));
+  }
+  if (shared.size && nodes(sheet, "f").some((formula) => formula.getAttribute("t") === "shared" &&
+      shared.has(formula.getAttribute("si")) && !replaced.has(formula.parentElement.getAttribute("r"))))
+    throw Error("A coluna de Confirmação compartilha fórmulas com outras linhas do espelho.");
   const rows = new Map(nodes(sheet, "row").map((row) => [Number(row.getAttribute("r")), row]));
   const namespace = sheet.documentElement.namespaceURI;
   function cellAt(line) {
@@ -2309,10 +2333,8 @@ function fillConferenceWorkbook(source, confirmed, filename) {
         row.confirmed < 0 || row.confirmed > Number.MAX_SAFE_INTEGER)
       throw Error("Quantidade inválida na confirmação do código " + code + ".");
     const cell = cellAt(lines.get(code));
-    if (first(cell, "f"))
-      throw Error("A confirmação do código " + code + " contém uma fórmula. Confira o modelo antes de gerar a planilha.");
     for (const child of [...cell.children])
-      if (["v", "is"].includes(child.localName)) child.remove();
+      if (["f", "v", "is"].includes(child.localName)) child.remove();
     cell.removeAttribute("t");
     const value = sheet.createElementNS(namespace, "v");
     value.textContent = String(row.confirmed);
@@ -2331,10 +2353,23 @@ function fillConferenceWorkbook(source, confirmed, filename) {
   calculation.setAttribute("forceFullCalc", "1");
   calculation.setAttribute("calcMode", "auto");
   const serializer = new XMLSerializer();
+  // Excel rebuilds the dependency chain after formulas in the confirmation cells become numbers.
+  for (const relation of nodes(rel, "Relationship").filter((entry) => entry.getAttribute("Type").endsWith("/calcChain"))) {
+    const path = new URL(relation.getAttribute("Target"), "https://workbook.invalid/xl/workbook.xml").pathname;
+    archive.delete(path.slice(1));
+    relation.remove();
+    archive.set("xl/_rels/workbook.xml.rels", serializer.serializeToString(rel));
+    if (types) {
+      for (const override of nodes(types, "Override"))
+        if (override.getAttribute("PartName") === path) override.remove();
+      archive.set("[Content_Types].xml", serializer.serializeToString(types));
+    }
+  }
   archive.set(target, serializer.serializeToString(sheet));
   archive.set("xl/workbook.xml", serializer.serializeToString(book));
   const macro = /\.xlsm$/i.test(filename) || archive.has("xl/vbaProject.bin");
   return {
+    column,
     name: filename.replace(/\.(xlsx|xlsm)$/i, "") + "_PREENCHIDA." + (macro ? "xlsm" : "xlsx"),
     blob: zipStore(archive, macro ? "application/vnd.ms-excel.sheet.macroEnabled.12" :
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
