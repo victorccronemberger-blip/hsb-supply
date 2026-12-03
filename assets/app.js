@@ -1305,6 +1305,17 @@ function recoverSavedConference() {
   conferenceStore();
   conferenceStatus = "Esta conferência já foi salva. Você pode consultar o resultado abaixo.";
 }
+function stockFileIcon(kind) {
+  const path = kind === "sheet"
+    ? '<path d="M7 3h7l4 4v14H6V3z M14 3v5h4 M9 12h6 M9 16h6 M12 12v4"/>'
+    : '<path d="M7 3h7l4 4v14H6V3z M14 3v5h4 M9 12h6 M9 16h4"/>';
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${path}</svg>`;
+}
+function stockFileLabel(kind, title, description) {
+  return `<span class="stock-file-icon" aria-hidden="true">${stockFileIcon(kind)}</span>
+    <span class="stock-file-copy"><strong>${title}</strong><small>${description}</small></span>
+    <svg class="stock-file-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-5 5 5-5 5 5"/></svg>`;
+}
 function conferenceView() {
   recoverSavedConference();
   const archiveNotice = conferenceBlockReason(conferenceDraft);
@@ -1313,9 +1324,8 @@ function conferenceView() {
     <h1 class="conference-title">Arquivos do dia</h1>
     <div class="conference-sources">
       <section aria-label="Saldo físico">
-        <h2>Saldo físico</h2>
-        <label class="btn primary conference-upload native-upload">
-          ${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}
+        <label class="stock-file-action conference-upload native-upload">
+          ${stockFileLabel("sheet", conferenceDraft ? "Trocar espelho" : "Importar espelho do dia", "Excel · Saldo físico")}
           <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)">
         </label>
       </section>
@@ -2252,9 +2262,9 @@ function stockPdfPanel(compact = false) {
   if (!hasAccess("inventory.write")) return "";
   const message = sessionStorage.getItem("cyara:stock-pdf-confirmed") || "";
   sessionStorage.removeItem("cyara:stock-pdf-confirmed");
-  return `<section class="${compact ? "stock-pdf-compact" : "panel"}"><h2>${compact ? "Saldo sistêmico" : "Saldo sistêmico diário"}</h2>
-    ${compact ? "" : "<p>Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda.</p>"}
-    <label class="btn primary native-upload">Importar PDF do saldo sistêmico
+  return `<section class="${compact ? "stock-pdf-compact" : "panel"}">${compact ? "" : "<h2>Saldo sistêmico diário</h2><p>Confira a data, o total de páginas e os saldos antes de gravar.</p>"}
+    <label class="stock-file-action stock-file-pdf native-upload">
+      ${stockFileLabel("pdf", "Importar PDF do saldo sistêmico", "PDF · Posição diária")}
       <input id="stock-pdf-file" aria-label="Importar PDF do saldo sistêmico" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
     </label>
     <p id="stock-pdf-status" role="status">${esc(message)}</p>
