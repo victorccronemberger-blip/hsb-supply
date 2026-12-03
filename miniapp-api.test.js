@@ -176,9 +176,11 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     const firstPart = await (await jsonPost("/api/stocktakes", part)).json();
     assert.equal(firstPart.entries[0].qty, 0.1);
     assert.equal((await (await jsonPost("/api/stocktakes", part)).json()).entries[0].qty, 0.1);
-    assert.equal((await jsonPost("/api/stocktakes", { ...part, key: crypto.randomUUID() })).status, 409);
+    assert.equal((await jsonPost("/api/stocktakes", {
+      ...part, action: "correct", key: crypto.randomUUID(), lineVersion: opened.version,
+    })).status, 409);
     const secondPart = await (await jsonPost("/api/stocktakes", {
-      ...part, key: crypto.randomUUID(), version: firstPart.version, qty: 0.2,
+      ...part, key: crypto.randomUUID(), qty: 0.2,
     })).json();
     assert.equal(secondPart.entries[0].qty, 0.3);
     assert.equal(secondPart.entries[0].physical, 130);
