@@ -263,7 +263,7 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
-const { receiptIdentity, receiptKey, planReceipts, receiptResetDay, physicalCountDay } = window.hsbReceiptRules;
+const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
   let active = new Map();
@@ -852,7 +852,7 @@ async function unzip(buffer) {
     });
     p += 46 + nl + el + cl;
   }
-  return async (name) => {
+  const get = async (name) => {
     let e = entries.get(name);
     if (!e) return null;
     let data;
@@ -870,6 +870,8 @@ async function unzip(buffer) {
       throw Error("XML corrompido (tamanho/CRC)");
     return dec.decode(data);
   };
+  get.entries = entries;
+  return get;
 }
 function excelDate(v) {
   if (number(v)) {
@@ -896,7 +898,7 @@ const asNum = (v) => {
   let n = Number(s.replace(",", "."));
   return number(n) ? n : null;
 };
-async function readManobra(file, event = "principal", conference = false) {
+async function readManobra(file, event = "principal", conference = false, includeWorkbook = false) {
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(event))
     throw Error("Identificador de manobra inválido.");
   if (file.size > 40e6) throw Error("Arquivo maior que 40 MB.");
@@ -967,7 +969,8 @@ async function readManobra(file, event = "principal", conference = false) {
   let recs = [],
     unknown = 0,
     missing = 0,
-    seen = new Set();
+    seen = new Set(),
+    lines = new Map();
   for (let [i, r] of rs) {
     if (i < 9) continue;
     let code = asCode(r.C);
@@ -984,6 +987,7 @@ async function readManobra(file, event = "principal", conference = false) {
           ". Resolva antes de importar.",
       );
     seen.add(code);
+    lines.set(code, i);
     let saldo = conference ? null : checkedQty(r.E, i, "Saldo"),
       requested = checkedQty(r.F, i, "Solicitado"),
       confirmed = conference ? null : checkedQty(r.K, i, "Confirmado");
@@ -1012,7 +1016,12 @@ async function readManobra(file, event = "principal", conference = false) {
       `Quantidade declarada (${declared}) não confere com linhas (${recs.length}).`,
     );
   if (event !== "principal") for (const r of recs) r.event = event;
-  return { date, recs, unknown, missing, file: file.name };
+  const data = { date, recs, unknown, missing, file: file.name };
+  if (includeWorkbook) {
+    const types = await get("[Content_Types].xml");
+    data.parts = { archive: get.entries, target, sheet: d, book: w, rel, types: types ? xml(types) : null, lines, cells: rs };
+  }
+  return data;
 }
 function receiptBeforeReset(date) {
   const reset = receiptResetDay(state.audit);
@@ -1468,6 +1477,18 @@ async function conferenceLoad(input) {
     if (!conferenceBlockReason(data) && conferenceDrafts.some((row) => row.day === data.date && row.event === event))
       throw Error("Há um rascunho para esta manobra. Retome-o abaixo ou escolha outro identificador.");
     data.recs = data.recs.map((r) => ({ ...r, confirmed: null, conference: true }));
+    let originalPending = false;
+    if (!conferenceBlockReason(data)) {
+      conferenceMessage("Guardando o espelho original para gerar a planilha…");
+      try {
+        const digest = await archiveConferenceWorkbook(file);
+        for (const row of data.recs) row.workbook = digest;
+      } catch {
+        keepConferenceWorkbook(data, file);
+        originalPending = true;
+      }
+    }
+    if (current !== "conference") return;
     conferenceDraft = data;
     conferenceStore();
     conferenceFilter = "todos";
@@ -1475,7 +1496,8 @@ async function conferenceLoad(input) {
     conferenceQuery = "";
     render();
     const unknown = data.unknown ? ` ${data.unknown} códigos sem cadastro. Quantidades positivas nesses códigos precisam de cadastro antes de concluir.` : "";
-    conferenceMessage(conferenceBlockReason(data) || ("Checklist pronta. Informe a quantidade recebida ou marque Faltou." + unknown));
+    conferenceMessage(conferenceBlockReason(data) || ("Checklist pronta. Informe a quantidade recebida ou marque Faltou." +
+      (originalPending ? " A cópia original ficou disponível nesta aba para gerar a planilha." : "") + unknown));
   } catch (e) {
     conferenceMessage("Não foi possível ler a planilha. " + e.message);
   } finally {
@@ -1509,9 +1531,10 @@ async function conferenceFinish() {
     return;
   }
   const recs = conferenceDraft.recs;
+  const reset = receiptResetAt(state.audit);
   const priorManual = state.audit.filter(
     (a) =>
-      a.action === "Entrada manual" &&
+      a.action === "Entrada manual" && (!reset || Date.parse(a.at) > Date.parse(reset)) &&
       recs.some((r) => r.confirmed > 0 && r.code === a.code && receiptAuditDay(a) === r.day),
   );
   if (priorManual.length) {
@@ -1577,7 +1600,7 @@ async function conferenceFinish() {
       conferenceDraft = null;
       conferenceStore();
       setConferenceCloudMessage("");
-      conferenceMessage("Conferência salva. Relatório NS e lista crítica disponíveis abaixo.");
+      conferenceMessage("Conferência salva. Gere a planilha preenchida no resultado abaixo.");
       render();
       toast("Conferência salva e confirmada pelo servidor.");
     } else {
@@ -1628,10 +1651,82 @@ function conferenceReport() {
     <span><strong>${partial}</strong> parciais</span><span><strong>${missing}</strong> faltaram</span>
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <p>Base da lista crítica: ${basis}.</p>
-    <div class="actions"><button class="btn primary" onclick="openConferenceNS()">Revisar relatório NS</button>
+    <div class="actions"><button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>
+    <button class="btn" onclick="openConferenceNS()">Revisar relatório NS</button>
     <button class="btn" onclick="openConferenceNS();emailCopy('body')">Copiar NS</button>
     <button class="btn" onclick="openConferenceNS();emailDownload()">Baixar NS</button>
-    <button class="btn" onclick="openConferenceCritical()">Ver lista crítica</button></div></section>`;
+    <button class="btn" onclick="openConferenceCritical()">Ver lista crítica</button></div>
+    <p id="conference-workbook-status" role="status"></p>
+    <label id="conference-workbook-pick" class="stock-file-action native-upload" hidden>
+      ${stockFileLabel("sheet", "Selecionar espelho original", "Excel · mantém as abas e o modelo")}
+      <input id="conference-workbook-file" aria-label="Selecionar espelho original" type="file" accept=".xlsx,.xlsm" onchange="generateConferenceWorkbook(this.files[0]);this.value=''">
+    </label></section>`;
+}
+let retainedConferenceWorkbook = null;
+function keepConferenceWorkbook(draft, file) {
+  retainedConferenceWorkbook = { date: draft.date, event: conferenceEvent(draft), file };
+}
+async function archiveConferenceWorkbook(file) {
+  const response = await hsbFetch("/api/conference-workbooks", {
+    method: "POST", headers: { "Content-Type": "application/octet-stream", "X-HSB-Request": "1" },
+    body: file,
+  });
+  if (!response.ok) throw Error("Não foi possível guardar o espelho original.");
+  return (await response.json()).digest;
+}
+async function generateConferenceWorkbook(file) {
+  const report = latestConference();
+  const output = $("conference-workbook-status");
+  const pick = $("conference-workbook-pick");
+  const button = $("conference-workbook-generate");
+  if (!report || !output || button.disabled) return;
+  button.disabled = true;
+  output.textContent = "Preparando a planilha preenchida…";
+  try {
+    const workbook = report.recs[0]?.workbook;
+    const local = retainedConferenceWorkbook;
+    if (!file && local?.date === report.date && local.event === report.event) file = local.file;
+    if (!file && workbook) {
+      const response = await hsbFetch("/api/conference-workbooks/" + workbook);
+      if (response.ok) file = new File([await response.blob()], report.file);
+    }
+    if (!file) {
+      pick.hidden = false;
+      output.textContent = "Selecione o espelho original desta conferência para preencher a planilha.";
+      return;
+    }
+    if (workbook) {
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (hex !== workbook) throw Error("Este arquivo é diferente do espelho original usado na conferência.");
+    }
+    const source = await readManobra(file, report.event, true, true);
+    const rows = new Map(report.recs.map((row) => [row.code, row]));
+    if (source.date !== report.date || rows.size !== source.recs.length ||
+        source.recs.some((row) => {
+          const original = rows.get(row.code);
+          return !original || original.name !== row.name || original.requested !== row.requested;
+        }))
+      throw Error("Este arquivo tem data ou itens diferentes da conferência. Selecione o espelho usado originalmente.");
+    const filled = fillConferenceWorkbook(source, rows, file.name);
+    const generated = await unzip(await filled.blob.arrayBuffer());
+    const checkedSheet = xml(await generated(source.parts.target));
+    const values = new Map(nodes(checkedSheet, "c").map((cell) => [cell.getAttribute("r"), first(cell, "v")?.textContent]));
+    for (const [code, row] of rows) {
+      const address = filled.column + source.parts.lines.get(code);
+      const value = values.get(address);
+      if (value == null || Number(value) !== row.confirmed)
+        throw Error("A verificação do arquivo gerado falhou na célula " + address + ". A planilha não foi baixada.");
+    }
+    download(filled.blob, filled.name);
+    pick.hidden = true;
+    output.textContent = `Planilha gerada com ${report.recs.length} quantidades conferidas.`;
+  } catch (error) {
+    pick.hidden = false;
+    output.textContent = error.message || "Não foi possível gerar a planilha.";
+  } finally {
+    button.disabled = false;
+  }
 }
 function openConferenceCritical() {
   if (window.parent !== window) window.parent.location.hash = "module/critical";
@@ -2137,22 +2232,25 @@ function crc32(b) {
   for (let n of b) c = crcTable[(c ^ n) & 255] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }
-function zipStore(files) {
+function zipStore(files, type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") {
   let parts = [],
     central = [],
     offset = 0;
-  for (let [name, text] of Object.entries(files)) {
+  for (let [name, entry] of files instanceof Map ? files : Object.entries(files)) {
     let n = enc.encode(name),
-      data = enc.encode(text),
-      crc = crc32(data),
+      data = typeof entry === "string" ? enc.encode(entry) : entry.data,
+      crc = typeof entry === "string" ? crc32(data) : entry.crc,
+      method = typeof entry === "string" ? 0 : entry.method,
+      raw = typeof entry === "string" ? data.length : entry.raw,
       h = new Uint8Array(30 + n.length),
       v = new DataView(h.buffer);
     v.setUint32(0, 0x04034b50, true);
     v.setUint16(4, 20, true);
     v.setUint16(6, 0x800, true);
+    v.setUint16(8, method, true);
     v.setUint32(14, crc, true);
     v.setUint32(18, data.length, true);
-    v.setUint32(22, data.length, true);
+    v.setUint32(22, raw, true);
     v.setUint16(26, n.length, true);
     h.set(n, 30);
     parts.push(h, data);
@@ -2162,9 +2260,10 @@ function zipStore(files) {
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x800, true);
+    cv.setUint16(10, method, true);
     cv.setUint32(16, crc, true);
     cv.setUint32(20, data.length, true);
-    cv.setUint32(24, data.length, true);
+    cv.setUint32(24, raw, true);
     cv.setUint16(28, n.length, true);
     cv.setUint32(42, offset, true);
     c.set(n, 46);
@@ -2182,9 +2281,99 @@ function zipStore(files) {
     true,
   );
   ev.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
+  return new Blob([...parts, ...central, end], { type });
+}
+function fillConferenceWorkbook(source, confirmed, filename) {
+  const { archive, target, sheet, book, rel, types, lines, cells } = source.parts;
+  const heading = cells.get(8);
+  const candidates = Object.keys(heading).filter((column) => norm(heading[column]).trim() === "confirmacao");
+  if (candidates.length > 1 || (!candidates.length && String(heading.K ?? "").trim()))
+    throw Error("A coluna de Confirmação não está identificada de forma única. Confira o cabeçalho da aba Manobra.");
+  const column = candidates[0] || "K";
+  const replaced = new Set([...lines.values()].map((line) => column + line));
+  const shared = new Set();
+  for (const cell of nodes(sheet, "c")) {
+    if (!replaced.has(cell.getAttribute("r"))) continue;
+    const formula = first(cell, "f");
+    if (["array", "dataTable"].includes(formula?.getAttribute("t")))
+      throw Error("A coluna de Confirmação contém uma fórmula que abrange outras células.");
+    if (formula?.getAttribute("t") === "shared") shared.add(formula.getAttribute("si"));
+  }
+  if (shared.size && nodes(sheet, "f").some((formula) => formula.getAttribute("t") === "shared" &&
+      shared.has(formula.getAttribute("si")) && !replaced.has(formula.parentElement.getAttribute("r"))))
+    throw Error("A coluna de Confirmação compartilha fórmulas com outras linhas do espelho.");
+  const rows = new Map(nodes(sheet, "row").map((row) => [Number(row.getAttribute("r")), row]));
+  const namespace = sheet.documentElement.namespaceURI;
+  function cellAt(line) {
+    const row = rows.get(line);
+    const address = column + line;
+    const entries = [...row.children].filter((element) => element.localName === "c");
+    const existing = entries.find((cell) => cell.getAttribute("r") === address);
+    if (existing) return existing;
+    const cell = sheet.createElementNS(namespace, "c");
+    cell.setAttribute("r", address);
+    const next = entries.find((entry) => {
+      const letters = entry.getAttribute("r").replace(/\d+$/, "");
+      return letters.length > column.length || (letters.length === column.length && letters > column);
+    });
+    row.insertBefore(cell, next || [...row.children].find((element) => element.localName === "extLst") || null);
+    return cell;
+  }
+  if (!candidates.length) {
+    const header = cellAt(8);
+    header.setAttribute("t", "inlineStr");
+    const inline = sheet.createElementNS(namespace, "is");
+    const text = sheet.createElementNS(namespace, "t");
+    text.textContent = "Confirmação";
+    inline.append(text);
+    header.replaceChildren(inline);
+  }
+  for (const [code, row] of confirmed) {
+    if (!lines.has(code) || !Number.isFinite(row.confirmed) ||
+        row.confirmed < 0 || row.confirmed > Number.MAX_SAFE_INTEGER)
+      throw Error("Quantidade inválida na confirmação do código " + code + ".");
+    const cell = cellAt(lines.get(code));
+    for (const child of [...cell.children])
+      if (["f", "v", "is"].includes(child.localName)) child.remove();
+    cell.removeAttribute("t");
+    const value = sheet.createElementNS(namespace, "v");
+    value.textContent = String(row.confirmed);
+    cell.insertBefore(value, [...cell.children].find((child) => child.localName === "extLst") || null);
+  }
+  let calculation = first(book, "calcPr");
+  if (!calculation) {
+    const root = book.documentElement;
+    calculation = book.createElementNS(root.namespaceURI, "calcPr");
+    const following = [...root.children].find((child) =>
+      ["oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes",
+        "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst"].includes(child.localName));
+    root.insertBefore(calculation, following ?? null);
+  }
+  calculation.setAttribute("fullCalcOnLoad", "1");
+  calculation.setAttribute("forceFullCalc", "1");
+  calculation.setAttribute("calcMode", "auto");
+  const serializer = new XMLSerializer();
+  // Excel rebuilds the dependency chain after formulas in the confirmation cells become numbers.
+  for (const relation of nodes(rel, "Relationship").filter((entry) => entry.getAttribute("Type").endsWith("/calcChain"))) {
+    const path = new URL(relation.getAttribute("Target"), "https://workbook.invalid/xl/workbook.xml").pathname;
+    archive.delete(path.slice(1));
+    relation.remove();
+    archive.set("xl/_rels/workbook.xml.rels", serializer.serializeToString(rel));
+    if (types) {
+      for (const override of nodes(types, "Override"))
+        if (override.getAttribute("PartName") === path) override.remove();
+      archive.set("[Content_Types].xml", serializer.serializeToString(types));
+    }
+  }
+  archive.set(target, serializer.serializeToString(sheet));
+  archive.set("xl/workbook.xml", serializer.serializeToString(book));
+  const macro = /\.xlsm$/i.test(filename) || archive.has("xl/vbaProject.bin");
+  return {
+    column,
+    name: filename.replace(/\.(xlsx|xlsm)$/i, "") + "_PREENCHIDA." + (macro ? "xlsm" : "xlsx"),
+    blob: zipStore(archive, macro ? "application/vnd.ms-excel.sheet.macroEnabled.12" :
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+  };
 }
 const xesc = (s) =>
     esc(
