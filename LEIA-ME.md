@@ -6,7 +6,7 @@ Aplicação web móvel e desktop para cadastro de materiais, estoque, conferênc
 
 No hPanel, use um Web App Node.js com o preset Express, Node.js 24, entrada `server.js`, comando de build `npm run build` e início `npm start`. O projeto escuta a porta indicada pelo ambiente. O diretório de aplicação contém arquivos privados. Direcione as requisições ao Express e preserve `private/` fora do diretório público estático. Somente `public/` contém recursos servidos diretamente.
 
-Quando o caminho da aplicação está sob `domains/<domínio>/hbuilds/`, o banco fica em `domains/<domínio>/.hsb-supply/supply.sqlite`. Para outra estrutura, configure `HSB_DATA_DIR` com um caminho absoluto privado, persistente, gravável pelo processo e externo ao diretório das versões. Preserve esse caminho nos próximos deploys. O banco já existente tem precedência sobre a base inicial. Use o backup JSON da aplicação para transferência entre instalações.
+Quando o caminho da aplicação está sob `domains/<domínio>/hbuilds/`, o banco fica em `domains/<domínio>/.hsb-supply/supply.sqlite`. Para outra estrutura, configure `HSB_DATA_DIR` com um caminho absoluto privado, persistente, gravável pelo processo e externo ao diretório das versões. Preserve esse caminho nos próximos deploys. O banco já existente tem precedência sobre a base inicial.
 
 O acesso inicial usa a senha entregue separadamente ao responsável. A conta operacional é compartilhada. Para trocar o verificador, configure `HSB_PASSWORD_HASH` no formato `sal.hash`, em que o hash é scrypt da senha com o texto do sal, N=16384, r=8, p=1, saída de 64 bytes em hexadecimal. A sessão usa cookie HttpOnly, SameSite e HTTPS. O modo `HSB_LOCAL_HTTP=1` destina-se ao teste em loopback.
 
@@ -16,7 +16,19 @@ Abra o endereço HTTPS e entre. O menu superior dá acesso aos dez módulos. Em 
 
 Em **Importar espelho**, selecione o arquivo XLSX/XLSM. Em **Preparar e-mail NS**, use o seletor da própria tela para montar o rascunho. A preparação mantém o estoque intacto. O envio é feito no Outlook. O menu do navegador permite adicionar o atalho à tela inicial em navegadores compatíveis.
 
-O indicador **Sincronizado** sinaliza a confirmação do servidor. Se dois aparelhos editarem uma versão divergente, o servidor rejeita a gravação antiga. A sessão apresenta uma ação para exportar a cópia local antes de recarregar. Uma restauração JSON substitui o estado compartilhado. Em **Configurações e backup**, salve a cópia anterior antes de confirmar uma restauração.
+O indicador **Sincronizado** sinaliza a confirmação do servidor. Se dois aparelhos editarem uma versão divergente, o servidor rejeita a gravação antiga. A sessão apresenta uma ação para exportar a cópia local antes de recarregar. Em **Configurações e backup**, o JSON guarda a posição do estoque. Recuperar o estado com vínculos a lançamentos, conferências ou inventários exige a cópia do banco completo.
+
+## Recuperação do banco completo
+
+Na instalação do backend, indique o diretório persistente do banco e um diretório de destino privado que já exista. É possível fazer a cópia com a aplicação atendendo a equipe.
+
+```sh
+HSB_DATA_DIR=/caminho/privado/.hsb-supply npm run backup:database -- /caminho/privado/copias
+```
+
+O comando publica `supply.sqlite` em um diretório novo após verificar a integridade. A saída informa revisão, data e hora, caminho e SHA-256. Guarde a cópia e o SHA-256 no armazenamento privado da empresa, em volume separado. A cópia inclui contas e permissões, saldos, rascunhos, originais de espelhos, inventários, fotos, aprovações e chaves de reenvio. As sessões são renovadas com novo login após a recuperação.
+
+Para ensaiar a recuperação, confira o SHA-256, copie o arquivo como `supply.sqlite` para um diretório privado vazio e inicie a mesma versão do backend com `HSB_DATA_DIR` apontando para esse diretório. Confira a revisão, os saldos, o acesso e os documentos. Após autorizar a troca em produção, interrompa as novas gravações, preserve o diretório anterior e só então aponte o backend para o diretório recuperado. Compare os registros feitos após o horário da cópia antes de reabrir lançamentos. O teste descartável `npm run test:recovery` verifica esse processo sem copiar nem alterar o estoque da empresa.
 
 ## Conferência da publicação
 
@@ -25,7 +37,7 @@ Confirme o login HTTPS, a quantidade de materiais, a abertura do espelho pelo se
 
 ## Regras de movimentação e conferência
 
-A coluna Confirmação do espelho representa a entrada efetivamente recebida. Uma entrada de 50 sobre saldos 100/80 resulta em 150/130. O saldo sistêmico e o físico mantêm suas próprias datas. Um arquivo antigo ainda inédito pode acrescentar uma entrada enquanto preserva a data mais recente. Contagens absolutas posteriores à entrada têm precedência no campo contado.
+A coluna Confirmação do espelho representa a entrada efetivamente recebida. Uma entrada de 50 sobre saldos sistêmico de 100 e físico de 80 resulta em sistêmico de 100 e físico de 130. A referência sistêmica vem do PDF ou de um lançamento sistêmico autorizado. O saldo sistêmico e o físico mantêm suas próprias datas. Contagens absolutas posteriores à entrada têm precedência no campo contado.
 
 A importação calcula toda a carga antes de aplicá-la. O backend repete o cálculo a partir dos registros armazenados e rejeita saldos incompatíveis. Reimportar a versão atual conserva o estado. Uma revisão aplica a diferença entre as quantidades confirmadas, incluindo correções para zero. Informe o identificador da manobra antes de selecionar o arquivo. Use principal para a primeira manobra e um identificador diferente para outra entrada independente do mesmo dia. Uma revisão deve repetir o identificador da manobra original. O histórico e o XLSX exibem esse identificador.
 

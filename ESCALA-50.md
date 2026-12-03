@@ -24,3 +24,5 @@ A tabela descreve cenários de uso. As permissões efetivas são as já configur
 ## Verificação repetível
 
 `npm run test:scale` usa um banco descartável e autentica 50 contas fictícias, dez por cargo. Executa 50 fechamentos simultâneos, disputa pelo mesmo espelho, bloqueio por Atenção e reenvio após reinício. Os tempos de login e fechamento são resultados desse ambiente. Validações em produção podem consultar o estado publicado e a interface com uma sessão autorizada.
+
+`npm run test:recovery` faz uma cópia completa com a aplicação ativa e inicia outra instância a partir dela. Verifica saldos e horários, permissões, espelho original, rascunho, foto, aprovação de inventário, Atenção e reenvio dos identificadores de movimentações sem crédito em duplicidade.

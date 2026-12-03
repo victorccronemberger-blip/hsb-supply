@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { officialSloCatalog, validBackup, validCalendarDate } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay,
   validReceivingMode, validConferenceNotes, validReceiptInvoices, attentionSourceKey, validAttentionSources,
@@ -127,6 +128,10 @@ const revisionInfo = db.prepare(
 const update = db.prepare(
   "UPDATE inventory SET rev=rev+1,body=?,updated_at=? WHERE id=1 AND rev=?",
 );
+const hasRecoveryDependencies = db.prepare(`SELECT (
+  EXISTS(SELECT 1 FROM movement_requests) OR EXISTS(SELECT 1 FROM conference_finishes) OR
+  EXISTS(SELECT 1 FROM conference_drafts) OR EXISTS(SELECT 1 FROM stocktakes)
+) AS present`);
 const fields = new Set([
   "s",
   "sd",
@@ -314,6 +319,7 @@ app.get("/health", (_, res) =>
     operationVersion: 6,
     attentionVersion: 2,
     stockExceptionsVersion: 1,
+    recoveryVersion: 1,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
@@ -1184,6 +1190,13 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   }
   db.exec("BEGIN IMMEDIATE");
   try {
+    if (restore && !isDeepStrictEqual(restore, JSON.parse(current.body)) &&
+        (hasRecoveryDependencies.get().present || restore.receipts.some((row) => row.workbook || (row.conference && row.loaded)) ||
+        restore.attention?.some((item) => item.sources?.some((source) => source.kind === "stocktake")))) {
+      db.exec("ROLLBACK");
+      return res.status(409).json({ code: "DATABASE_RECOVERY_REQUIRED",
+        message: "Para restaurar este estoque junto com os registros da operação, use uma cópia do banco completo." });
+    }
     const conferences = new Map();
     if (!restore) {
       for (const row of delta.receipts.filter((row) => row.conference)) {
