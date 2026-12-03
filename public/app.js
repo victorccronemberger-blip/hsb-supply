@@ -1310,27 +1310,27 @@ function conferenceView() {
   const archiveNotice = conferenceBlockReason(conferenceDraft);
   const title = conferenceDraft && receiptBeforeReset(conferenceDraft.date) ? "Consulta de espelho antigo" : "Consulta de manobra já registrada";
   return `<section class="panel conference-start">
-    <h1>Conferência de recebimento</h1>
-    <p>O espelho atualiza o físico. Use o PDF para o saldo sistêmico.</p>
-    ${archiveNotice ? `<strong>${title}</strong>` : `<ol class="conference-steps">
-      <li ${!conferenceDraft ? 'aria-current="step"' : ""}>Importar espelho</li>
-      <li ${conferenceDraft ? 'aria-current="step"' : ""}>Conferir itens</li>
-      <li>Finalizar e abrir relatório</li>
-    </ol>
-    <p>${conferenceDraft ? "Digite o que chegou ou marque Faltou. Use o progresso para localizar os pendentes." : "Escolha a planilha do dia (.xlsx ou .xlsm) para montar a checklist."}</p>`}
+    <h1 class="conference-title">Arquivos do dia</h1>
+    <div class="conference-sources">
+      <section aria-label="Saldo físico">
+        <h2>Saldo físico</h2>
+        <label class="btn primary conference-upload native-upload">
+          ${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}
+          <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)">
+        </label>
+      </section>
+      ${stockPdfPanel(true)}
+    </div>
+    ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
+    <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     <details><summary>Segunda manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
     </details>
-    <label class="btn primary conference-upload native-upload">
-      ${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}
-      <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)">
-    </label>
-    ${archiveNotice ? '<button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>' : ""}
-    <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
-    ${stockPdfPanel(true)}
+    ${conferenceDraft && !archiveNotice ? "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
+
 }
 function importView() {
   let p = pending;
@@ -2252,8 +2252,8 @@ function stockPdfPanel(compact = false) {
   if (!hasAccess("inventory.write")) return "";
   const message = sessionStorage.getItem("cyara:stock-pdf-confirmed") || "";
   sessionStorage.removeItem("cyara:stock-pdf-confirmed");
-  return `<section class="${compact ? "stock-pdf-inline" : "panel"}"><h2>Saldo sistêmico diário</h2>
-    <p>${compact ? "Use o PDF para atualizar somente o saldo sistêmico." : "Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda."}</p>
+  return `<section class="${compact ? "stock-pdf-compact" : "panel"}"><h2>${compact ? "Saldo sistêmico" : "Saldo sistêmico diário"}</h2>
+    ${compact ? "" : "<p>Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda.</p>"}
     <label class="btn primary native-upload">Importar PDF do saldo sistêmico
       <input id="stock-pdf-file" aria-label="Importar PDF do saldo sistêmico" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
     </label>
