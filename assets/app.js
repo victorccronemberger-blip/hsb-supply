@@ -3001,7 +3001,7 @@ async function init() {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href = "/assets/mini-integration.css";
-    document.head.append(link);
+    if (!document.querySelector('link[href^="/assets/mini-integration.css"]')) document.head.append(link);
     let frame;
     const report = () => {
       cancelAnimationFrame(frame);

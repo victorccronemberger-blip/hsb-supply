@@ -1,4 +1,6 @@
 (async () => {
+  const version = new URL(document.currentScript.src).search;
+  const asset = (name) => "/assets/" + name + version;
   try {
     const me = await hsbFetch("/api/me", { cache: "no-store" });
     if (me.status === 401) {
@@ -19,9 +21,9 @@
       revision: Number(response.headers.get("X-HSB-Revision")),
       updatedAt: response.headers.get("X-HSB-Updated-At"),
     };
-    window.hsbReceiptRules = await import("/assets/receipt-rules.js");
+    window.hsbReceiptRules = await import(asset("receipt-rules.js"));
     const script = document.createElement("script");
-    script.src = "/assets/app.js";
+    script.src = asset("app.js");
     document.body.append(script);
   } catch {
     document.querySelector("#content").textContent =
