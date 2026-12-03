@@ -11,6 +11,30 @@ export const receiptIdentity = (r) =>
   r.day + "|" + r.code + "|" + (r.event || "principal");
 export const physicalCountDay = (item) =>
   item?.fCountDay || (item?.fsource === "Manual" ? item.fd : null);
+export const receivingModes = Object.freeze({ mirror: "Espelho", invoice: "Nota fiscal", mixed: "Espelho + notas" });
+export const validReceivingMode = (mode) => typeof mode === "string" && Object.hasOwn(receivingModes, mode);
+export const invoiceReference = (value) => String(value ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+const validInvoice = (value) => typeof value === "string" && value === invoiceReference(value) && /\d/.test(value) &&
+  /^[\p{L}\p{N} ./_-]{1,36}$/u.test(value);
+export const validConferenceNotes = (notes) => Array.isArray(notes) && notes.length <= 500 &&
+  notes.every(validInvoice) && new Set(notes).size === notes.length;
+export const invoiceQuantity = (value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER && Number(value.toFixed(6)) === value;
+export const invoiceSum = (lines, field) => Number(lines.reduce((total, line) => total + line[field], 0).toFixed(6));
+export const invoiceReceived = (lines) => lines.some((line) => line.confirmed === null) ? null : invoiceSum(lines, "confirmed");
+export function validReceiptInvoices(row, mode, notes) {
+  const lines = row.invoiceLines === undefined ? [] : row.invoiceLines;
+  if (!validReceivingMode(mode) || !Array.isArray(lines) || lines.length > 100 ||
+      (row.invoiceOnly !== undefined && (row.invoiceOnly !== true || mode !== "mixed")) ||
+      (mode === "mirror" && lines.length) || ((mode === "invoice" || row.invoiceOnly) && (!lines.length || row.workbook))) return false;
+  if (!lines.length) return true;
+  if (lines.some((line) => !line || !validInvoice(line.number) || (notes && !notes.has(line.number)) ||
+      !invoiceQuantity(line.expected) || (line.confirmed !== null && !invoiceQuantity(line.confirmed))) ||
+      new Set(lines.map((line) => line.number)).size !== lines.length) return false;
+  const expected = invoiceSum(lines, "expected");
+  const received = invoiceReceived(lines);
+  return invoiceQuantity(expected) && (received === null || invoiceQuantity(received)) && row.confirmed === received &&
+    ((mode !== "invoice" && !row.invoiceOnly) || row.requested === expected);
+}
 export const receiptKey = (r) =>
   JSON.stringify([
     r.event || "principal",
@@ -26,6 +50,8 @@ export const receiptKey = (r) =>
     r.ofr,
     r.index,
     r.workbook ?? null,
+    r.invoiceLines ?? [],
+    r.invoiceOnly === true,
   ]);
 
 // A receipt is a movement. An inventory count is an absolute balance as of its date.
@@ -138,6 +164,7 @@ export function planReceipts(items, history, incoming, at, { physicalOnly = fals
           motivos: reasons,
           aposContagemFisica: row.afterPhysicalCount === true,
           arquivo: row.file,
+          ...(row.receivingMode ? { origem: row.receivingMode, notas: (row.invoiceLines ?? []).map((line) => line.number) } : {}),
         }),
       });
     }
