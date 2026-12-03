@@ -1220,6 +1220,13 @@ export default function MiniApp() {
               <ChevronRight size={16} />
             </button>
             <ModuleMenu canOpen={(name) => can(modulePermission(name))} navigate={navigate} />
+            <button type="button" onClick={() => {
+              location.assign("/atualizar.html?voltar=" + encodeURIComponent(location.hash || "#home"));
+            }}>
+              <span><RefreshCw size={21} /></span>
+              <b>Atualizar aplicativo</b>
+              <ChevronRight size={16} />
+            </button>
             <button
               onClick={async () => {
                 if (install) {
