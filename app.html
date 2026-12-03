@@ -750,10 +750,15 @@
       .conference-start h1 { margin: 0 0 8px; }
       .conference-start details { margin: 16px 0; }
       .conference-start details input { margin: 8px; max-width: 100%; }
-      .conference-file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+      .native-upload { position: relative; display: inline-flex; align-items: center; min-height: 44px; cursor: pointer; }
+      .native-upload input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+      .native-upload:focus-within { outline: 3px solid var(--blue); outline-offset: 3px; }
+      .stock-pdf-inline { margin: 12px 0; padding: 12px 0; border-block-start: 1px solid var(--line); }
+      .stock-pdf-inline h2 { margin: 0; }
+      #stock-pdf-status:empty { display: none; }
       .conference-upload { display: inline-flex; min-height: 48px; align-items: center; cursor: pointer; }
       .conference-start:focus-within .conference-upload { outline-offset: 4px; }
-      .conference-start:has(.conference-file:focus-visible) .conference-upload { outline: 3px solid var(--blue); }
+
       #conference-status { min-height: 1.5em; overflow-wrap: anywhere; }
       .conference-report { margin-top: 16px; }
       .conference-report .conference-summary strong { display: block; font-size: 24px; }
