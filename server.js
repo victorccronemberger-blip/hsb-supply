@@ -253,7 +253,7 @@ app.get("/health", (_, res) =>
     conferenceWriteVersion: 2,
     stockPdfVersion: 3,
     operationVersion: 6,
-    attentionVersion: 1,
+    attentionVersion: 2,
     conferenceWorkbookVersion: 1,
   }),
 );
@@ -512,12 +512,13 @@ app.post("/api/stock-pdf", (req, res, next) => {
   }
 });
 app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
-  const { revision, delta, restore } = req.body || {};
+  const { revision, delta, restore, attentionReviewed } = req.body || {};
   if (
     !restore &&
     (!delta ||
       !Array.isArray(delta.items) ||
       !Array.isArray(delta.receipts) ||
+      delta.receipts.some((row) => !row || typeof row.code !== "string") ||
       delta.items.some((x) => !x || typeof x.code !== "string"))
   )
     return res.status(422).json({ message: "Lançamento incompleto." });
@@ -561,8 +562,19 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   const updatedAt = new Date().toISOString();
   let state;
   try {
-    state =
-      restore || applyChanges(JSON.parse(current.body), delta, actorFor(req), updatedAt);
+    if (restore) state = restore;
+    else {
+      const previous = JSON.parse(current.body);
+      if (delta.receipts.length) {
+        const tracked = new Map((previous.attention ?? []).filter((item) => !item.done).map((item) => [item.code, item.at]));
+        const reviewed = new Map(Array.isArray(attentionReviewed)
+          ? attentionReviewed.map((item) => [item?.code, item?.at])
+          : []);
+        if (delta.receipts.some(({ code }) => tracked.has(code) && reviewed.get(code) !== tracked.get(code)))
+          return res.status(409).json({ message: "Há itens de Atenção para revisar. Atualize a conferência antes de gravar." });
+      }
+      state = applyChanges(previous, delta, actorFor(req), updatedAt);
+    }
     if (!validBackup(state, pdfCatalog())) return res.sendStatus(422);
   } catch {
     return res.sendStatus(422);

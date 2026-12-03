@@ -120,7 +120,8 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     assert.equal(tracking.status, 200);
     const tracked = await tracking.json();
     const attention = () => fetch(url + "/api/attention", { headers: headers() }).then((response) => response.json());
-    assert.equal((await attention()).items[0].note, "Conferir lote");
+    const alert = (await attention()).items[0];
+    assert.equal(alert.note, "Conferir lote");
     const draft = {
       day: row.day, event: "principal", version: 0,
       draft: { date: row.day, file: row.file, recs: [row] },
@@ -130,14 +131,19 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     assert.equal((await jsonPost("/api/conference-drafts", {
       ...draft, draft: { ...draft.draft, recs: [{ ...row, confirmed: 49 }] },
     })).status, 409);
-    const payload = (receipt) => ({
-      revision: tracked.revision, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
+    const payload = (receipt, attentionReviewed = [{ code: item.code, at: alert.at }]) => ({
+      revision: tracked.revision, attentionReviewed, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
     });
     assert.equal((await jsonPost("/api/state", payload(row))).status, 422);
     assert.equal((await jsonPost("/api/state", payload({
       ...row, confirmed: 49, afterPhysicalCount: true,
     }))).status, 409);
-    const check = await jsonPost("/api/state", payload({ ...row, afterPhysicalCount: true }));
+    const ready = { ...row, afterPhysicalCount: true };
+    const skipped = await jsonPost("/api/state", payload(ready, []));
+    assert.equal(skipped.status, 409);
+    assert.match((await skipped.json()).message, /itens de Atenção/);
+    assert.equal((await jsonPost("/api/state", payload(ready, [{ code: item.code, at: x.ft }]))).status, 409);
+    const check = await jsonPost("/api/state", payload(ready));
     assert.equal(check.status, 200);
     const finished = await fetch(url + "/api/state", { headers: headers() });
     const finishedState = await finished.json();

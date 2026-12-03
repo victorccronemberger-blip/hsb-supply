@@ -1192,7 +1192,7 @@ function suggestConferenceEvent() {
   $("receipt-event").value = receiptEvent;
   conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
-let attentionTab = "pending", attentionCode = "", mirrorAttention = null;
+let attentionTab = "pending", attentionCode = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
 let indexedAttention = null, trackedAttention = new Map();
 const noAttention = [];
 const attentionList = () => mirrorAttention ?? state.attention ?? noAttention;
@@ -1211,24 +1211,41 @@ function attentionMatches(rows) {
 async function refreshMirrorAttention() {
   try {
     const response = await hsbFetch("/api/attention", { cache: "no-store", signal: AbortSignal.timeout(5000) });
-    if (response.ok) mirrorAttention = (await response.json()).items;
+    if (response.ok) {
+      const { items } = await response.json();
+      if (Array.isArray(items)) {
+        mirrorAttention = items;
+        mirrorAttentionUnavailable = false;
+        return true;
+      }
+    }
   } catch {}
+  mirrorAttentionUnavailable = true;
+  return false;
 }
 function attentionBanner(items, showFilter = false) {
-  if (!items.length) return "";
-  return `<section class="attention-alert" role="status" aria-label="Itens de Atenção na manobra">
+  const unavailable = mirrorAttentionUnavailable
+    ? '<p class="attention-alert" role="status">A lista de Atenção está sem atualização. O Cyara vai consultá-la novamente antes de gravar.</p>'
+    : "";
+  if (!items.length) return unavailable;
+  return unavailable + `<section class="attention-alert" role="status" aria-label="Itens de Atenção na manobra">
     <h3>${items.length === 1 ? "1 item de Atenção na manobra" : items.length + " itens de Atenção na manobra"}</h3>
     <ul>${items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.code)}</strong>
       ${item.note ? `<span>${esc(item.note)}</span>` : ""}</li>`).join("")}</ul>
     ${showFilter ? '<button type="button" class="btn" onclick="conferenceStatusFilter=\'attention\';conferenceRefresh()">Filtrar itens de Atenção</button>' : ""}
     </section>`;
 }
-function confirmMirrorAttention(rows) {
+async function reviewMirrorAttention(rows) {
+  if (!(await refreshMirrorAttention()))
+    throw Error("Não foi possível consultar a lista de Atenção. A checklist foi mantida. Tente finalizar novamente.");
   const items = attentionMatches(rows);
-  if (!items.length) return true;
+  if (!items.length) return [];
   const sample = items.slice(0, 5).map((item) => item.code).join(", ");
   const extra = items.length > 5 ? ` e mais ${items.length - 5}` : "";
-  return confirm(`Há ${items.length} itens de Atenção nesta manobra (${sample}${extra}). Confirma que revisou as orientações da checklist?`);
+  const label = items.length === 1 ? "1 item" : `${items.length} itens`;
+  if (!confirm(`Há ${label} de Atenção nesta manobra (${sample}${extra}). Confirma que revisou as orientações da checklist?`))
+    return null;
+  return items.map(({ code, at }) => ({ code, at }));
 }
 function attentionView() {
   const list = state.attention ?? [];
@@ -1557,8 +1574,8 @@ async function conferenceFinish() {
   conferenceSaving = true;
   $("conference-content").querySelector(".conference-end button").disabled = true;
   try {
-    await refreshMirrorAttention();
-    if (!confirmMirrorAttention(recs)) return;
+    const attentionReviewed = await reviewMirrorAttention(recs);
+    if (!attentionReviewed || current !== "conference") return;
     if (!(await persistConferenceDraft())) {
       conferenceMessage("A checklist precisa estar sincronizada para finalizar. Confira o rascunho da sua conta.");
       return;
@@ -1594,7 +1611,7 @@ async function conferenceFinish() {
         count: plan.receipts.length,
         loaded: at,
       });
-    const saved = await save();
+    const saved = await save(false, attentionReviewed);
     conferenceSaving = false;
     if (saved) {
       conferenceDraft = null;
@@ -1906,8 +1923,12 @@ async function commitImport() {
   }
   importCommitting = true;
   try {
-    await refreshMirrorAttention();
-    if (current !== "import" || pending !== p || !confirmMirrorAttention(p.recs)) return;
+    const attentionReviewed = await reviewMirrorAttention(p.recs);
+    if (current !== "import" || pending !== p) return;
+    if (!attentionReviewed) {
+      render();
+      return;
+    }
     if (
       p.conflicts &&
       !confirm(
@@ -1927,7 +1948,7 @@ async function commitImport() {
         count: plan.receipts.length,
         loaded: at,
       });
-    if (plan.receipts.length && !(await save())) {
+    if (plan.receipts.length && !(await save(false, attentionReviewed))) {
       toast("A gravação não foi confirmada. Atualize o estoque antes de tentar novamente.");
       return;
     }
@@ -3556,7 +3577,7 @@ function deltaFrom(previous, next) {
     batches: next.batches.slice(previous.batches.length),
   };
 }
-function save(restore = false) {
+function save(restore = false, attentionReviewed = []) {
   dirty = true;
   cacheRows = null;
   if (failed) return Promise.resolve(false);
@@ -3568,22 +3589,24 @@ function save(restore = false) {
     try {
       const change = restore
         ? { restore: snapshot }
-        : { delta: deltaFrom(lastConfirmed, snapshot) };
+        : { delta: deltaFrom(lastConfirmed, snapshot), attentionReviewed };
       const response = await hsbFetch("/api/state", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
         body: JSON.stringify({ revision, ...change }),
       });
-      if (!response.ok)
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
         throw Error(
-          response.status === 409
+          data.message || (response.status === 409
             ? "Outro aparelho salvou uma alteração."
             : response.status === 403
               ? "Sua conta não tem permissão para esta alteração."
               : response.status === 401
                 ? "Sua sessão expirou."
-                : "O servidor não confirmou a gravação.",
+                : "O servidor não confirmou a gravação."),
         );
+      }
       const committed = await response.json();
       revision = committed.revision;
       if (window.parent !== window)
