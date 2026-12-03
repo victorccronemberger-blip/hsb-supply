@@ -34,7 +34,12 @@ CREATE TABLE IF NOT EXISTS pdf_catalog (code TEXT PRIMARY KEY, body TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS conference_drafts (
   owner TEXT NOT NULL, day TEXT NOT NULL, event TEXT NOT NULL, version INTEGER NOT NULL,
   updated_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (owner, day, event)
-);`);
+);
+CREATE TABLE IF NOT EXISTS conference_workbooks (
+  owner TEXT NOT NULL, digest TEXT NOT NULL, body BLOB NOT NULL,
+  published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner, digest)
+);
+CREATE INDEX IF NOT EXISTS conference_workbooks_digest ON conference_workbooks(digest, published);`);
 const pdfCatalog = () => db.prepare("SELECT body FROM pdf_catalog").all().map((row) => JSON.parse(row.body));
 const initial = readFileSync(join(root, "private/initial.json"), "utf8");
 db.exec("BEGIN IMMEDIATE");
@@ -247,8 +252,9 @@ app.get("/health", (_, res) =>
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
     stockPdfVersion: 3,
-    operationVersion: 5,
+    operationVersion: 6,
     attentionVersion: 1,
+    conferenceWorkbookVersion: 1,
   }),
 );
 app.use(
@@ -333,6 +339,24 @@ const draftGuard = (req, res, next) => {
       auth.requirePermission(req, res, "inventory.read")) next();
 };
 const draftOwner = (req) => String(req.user?.id ?? "bootstrap");
+const workbookDigest = /^[a-f0-9]{64}$/;
+app.post("/api/conference-workbooks", draftGuard,
+  express.raw({ type: "application/octet-stream", limit: 40e6 }), (req, res) => {
+    if (!Buffer.isBuffer(req.body) || req.body.length < 22 || req.body.readUInt32LE(0) !== 0x04034b50)
+      return res.status(422).json({ message: "Selecione o espelho em formato Excel .xlsx ou .xlsm." });
+    const digest = createHash("sha256").update(req.body).digest("hex");
+    db.prepare("INSERT OR IGNORE INTO conference_workbooks (owner,digest,body) VALUES (?,?,?)")
+      .run(draftOwner(req), digest, req.body);
+    res.json({ digest });
+  });
+app.get("/api/conference-workbooks/:digest", draftGuard, (req, res) => {
+  const { digest } = req.params;
+  if (!workbookDigest.test(digest)) return res.sendStatus(404);
+  const workbook = db.prepare(`SELECT body FROM conference_workbooks
+    WHERE digest=? AND (owner=? OR published=1) LIMIT 1`).get(digest, draftOwner(req));
+  if (!workbook) return res.sendStatus(404);
+  res.set("Content-Disposition", "attachment").type("application/octet-stream").send(Buffer.from(workbook.body));
+});
 app.get("/api/conference-drafts", draftGuard, (req, res) => {
   const { day, event } = req.query;
   const owner = draftOwner(req);
@@ -367,6 +391,7 @@ app.post("/api/conference-drafts", draftGuard, express.json({ limit: "8mb" }), (
       draft.recs.some((row) => !row || row.day !== day || (row.event || "principal") !== event ||
         row.file !== draft.file || row.conference !== true || row.saldo !== null ||
         typeof row.code !== "string" || !/^\d{1,8}$/.test(row.code) || !qty(row.requested) || !qty(row.confirmed) ||
+        (row.workbook !== undefined && (typeof row.workbook !== "string" || !workbookDigest.test(row.workbook))) ||
         !["name", "segment", "location", "unit", "ofr", "index"].every((key) => text(row[key]))) ||
       new Set(draft.recs.map((row) => row.code)).size !== draft.recs.length)
     return res.status(422).json({ message: "A checklist do rascunho contém dados inválidos." });
@@ -560,6 +585,14 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
         if (keys.size === rows.length && rows.every((row) => keys.has(receiptKey(row)))) continue;
         db.exec("ROLLBACK");
         return res.status(409).json({ message: "A checklist mudou em outro aparelho. Retome o rascunho salvo antes de finalizar." });
+      }
+    }
+    const workbooks = new Set([...conferences.values()].flat().map((row) => row.workbook).filter(Boolean));
+    const publishWorkbook = db.prepare("UPDATE conference_workbooks SET published=1 WHERE owner=? AND digest=?");
+    for (const digest of workbooks) {
+      if (!publishWorkbook.run(draftOwner(req), digest).changes) {
+        db.exec("ROLLBACK");
+        return res.status(409).json({ message: "O espelho original não está associado a esta conferência." });
       }
     }
     if (restore)

@@ -110,6 +110,7 @@ export function validBackup(v, pdfCatalog = []) {
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
           ts(r.loaded) &&
           (r.conference === undefined || r.conference === true) &&
+          (r.workbook === undefined || (r.conference === true && typeof r.workbook === "string" && /^[a-f0-9]{64}$/.test(r.workbook))) &&
           (r.afterPhysicalCount === undefined ||
             (r.afterPhysicalCount === true && r.conference === true)) &&
           (r.event === undefined ||

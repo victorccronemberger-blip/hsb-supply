@@ -1,9 +1,11 @@
 const receiptDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
 });
+export const receiptResetAt = (audit) => audit.findLast((event) =>
+  ["Reinício do estoque pelo PDF", "Zeragem geral do estoque"].includes(event.action))?.at ?? null;
 export function receiptResetDay(audit) {
-  const reset = audit.findLast((event) => event.action === "Reinício do estoque pelo PDF");
-  return reset && Number.isFinite(Date.parse(reset.at)) ? receiptDate.format(new Date(reset.at)) : null;
+  const at = receiptResetAt(audit);
+  return at && Number.isFinite(Date.parse(at)) ? receiptDate.format(new Date(at)) : null;
 }
 export const receiptIdentity = (r) =>
   r.day + "|" + r.code + "|" + (r.event || "principal");
@@ -23,6 +25,7 @@ export const receiptKey = (r) =>
     r.segment,
     r.ofr,
     r.index,
+    r.workbook ?? null,
   ]);
 
 // A receipt is a movement. An inventory count is an absolute balance as of its date.
