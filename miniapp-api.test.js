@@ -114,6 +114,13 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     const jsonPost = (path, body) => fetch(url + path, {
       method: "POST", headers: headers(), body: JSON.stringify(body),
     });
+    const tracking = await jsonPost("/api/attention", {
+      code: item.code, note: "Conferir lote", done: false, revision: rev + 2,
+    });
+    assert.equal(tracking.status, 200);
+    const tracked = await tracking.json();
+    const attention = () => fetch(url + "/api/attention", { headers: headers() }).then((response) => response.json());
+    assert.equal((await attention()).items[0].note, "Conferir lote");
     const draft = {
       day: row.day, event: "principal", version: 0,
       draft: { date: row.day, file: row.file, recs: [row] },
@@ -124,7 +131,7 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
       ...draft, draft: { ...draft.draft, recs: [{ ...row, confirmed: 49 }] },
     })).status, 409);
     const payload = (receipt) => ({
-      revision: rev + 2, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
+      revision: tracked.revision, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
     });
     assert.equal((await jsonPost("/api/state", payload(row))).status, 422);
     assert.equal((await jsonPost("/api/state", payload({
@@ -138,9 +145,24 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     assert.equal(finishedState.items[0].s, item.s);
     assert.equal(finishedState.items[0].ft, finished.headers.get("x-hsb-updated-at"));
     assert.equal(finishedState.receipts.at(-1).loaded, finishedState.items[0].ft);
+    assert.equal(finishedState.audit.at(-1).action, "Item de Atenção na manobra");
+    assert.equal((await attention()).items[0].done, false);
     const drafts = await fetch(url + "/api/conference-drafts", { headers: headers() });
     assert.deepEqual(await drafts.json(), { drafts: [] });
     assert.equal((await jsonPost("/api/conference-drafts", draft)).status, 409);
+    const withdrawal = await post({
+      ...operation, id: crypto.randomUUID(), revision: tracked.revision + 1,
+      mode: "withdrawal", amount: 20,
+    });
+    assert.equal(withdrawal.status, 200);
+    const complete = await jsonPost("/api/attention", {
+      code: item.code, done: true, revision: tracked.revision + 2,
+    });
+    assert.equal(complete.status, 200);
+    assert.equal((await attention()).items[0].done, true);
+    const after = await fetch(url + "/api/state", { headers: headers() }).then((response) => response.json());
+    assert.equal(after.items[0].f, 130);
+    assert.equal(after.items[0].s, item.s);
   } finally {
     await stop();
     rmSync(data, { recursive: true, force: true });

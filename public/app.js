@@ -561,7 +561,12 @@ function navigate(v) {
   filter = "all";
   page = 1;
   render();
-  if (v === "conference") void loadConferenceDrafts();
+  if (v === "conference") {
+    void loadConferenceDrafts();
+    void refreshMirrorAttention().then(() => {
+      if (current === "conference" && conferenceDraft && !conferenceSaving) conferenceRefresh();
+    });
+  }
   window.scrollTo(0, 0);
 }
 function render() {
@@ -581,6 +586,8 @@ function render() {
       ? dashboard(rows)
       : current === "reports"
         ? reportsView(rows)
+        : current === "attention"
+          ? attentionView()
       : ["critical", "validation", "inventory"].includes(current)
         ? stockView(rows)
         : current === "receipts"
@@ -643,7 +650,7 @@ function showModal(html) {
   $("dialog").innerHTML = html;
   $("modal").classList.add("open");
 }
-function edit(c) {
+function edit(c, count = false) {
   if (!hasAccess("inventory.write")) {
     toast(
       "Seu acesso permite consulta. Alterações de saldo não estão liberadas.",
@@ -670,88 +677,122 @@ function edit(c) {
       esc(x.name),
       `<button class="btn" onclick="closeModal()">Fechar</button>`,
     ) +
-      `<div class="notice info">Família ${esc(x.family || "—")} · Saldo Almox histórico (sem data): ${fmt(x.hist)} · CD30: ${fmt(x.cd30)} · Fator conversão: ${fmt(x.factor)}<br>Referência sistêmica: ${br(x.sd)} · Última carga: ${time(x.st)} · Referência física (${physicalLabel(x)}): ${br(x.fd)} · Registro físico: ${time(x.ft)}</div><form id="editform"><div class="formgrid"><label>Saldo sistêmico<input name="s" type="number" min="0" step="any" value="${number(x.s) ? x.s : ""}"></label><label>Data do saldo<input name="sd" type="date" value="${day()}" max="${day()}"></label><label>Confirmar saldo existente <span><input type="checkbox" name="cs"> mesmo valor</span></label><label>Quantidade física (editável)<input name="f" type="number" min="0" step="any" value="${number(x.f) ? x.f : ""}"></label><label>Data de referência física<input name="fd" type="date" value="${day()}" max="${day()}"></label><label>Confirmar contagem <span><input type="checkbox" name="cf"> mesmo valor</span></label><label>Consumo semanal manual<input name="manual" type="number" min="0" step="any" placeholder="Estimado: ${fmt(number(x.cd30) ? x.cd30 * 7 : null)}" value="${number(x.manual) ? x.manual : ""}"></label><label>Monitorar lista crítica<select name="monitor">${["Auto", "Sim", "Não"].map((m) => `<option ${x.monitor === m ? "selected" : ""}>${m}</option>`).join("")}</select></label><label>Meta atual<input readonly value="${fmt(d.target)}"></label></div><div class="actions"><button class="btn primary" type="submit">Salvar alterações</button><button class="btn" type="button" onclick="closeModal()">Cancelar</button></div></form><h2 style="margin-top:24px">Códigos relacionados · saldos individuais</h2>${table(["Código", "Descrição", "Relação", "Sistêmico / data", "Físico / data"], html)}<p class="muted">Membros da família e alternativas não são necessariamente equivalentes. Não há soma de saldos entre códigos.</p>`,
+      `<div class="notice info">Físico atual <strong>${fmt(x.f)}</strong> · Sistêmico atual <strong>${fmt(x.s)}</strong><br>Referência sistêmica ${br(x.sd)} · Registro físico ${time(x.ft)}</div>
+      <h2>${count ? "Contagem física" : "Movimentar saldo físico"}</h2>
+      <form id="item-movement"><div class="formgrid">
+        ${count ? '<input type="hidden" name="mode" value="physical-count"><p>Informe o total contado para definir a nova posição física.</p>' :
+          '<label>Operação<select name="mode"><option value="entry">Entrada (+)</option><option value="withdrawal">Saída (−)</option></select></label>'}
+        <label>${count ? "Total contado" : "Quantidade movimentada"}<input name="amount" type="number" inputmode="decimal" min="0" step="any" required></label>
+        <label>Data de referência<input name="day" type="date" value="${day()}" max="${day()}" required></label>
+      </div><p id="item-movement-preview" aria-live="polite"></p><p id="item-movement-status" role="status"></p>
+      <div class="actions"><button class="btn primary" type="submit">${count ? "Confirmar contagem" : "Confirmar movimentação"}</button>
+      <button class="btn" type="button" onclick="edit('${esc(c)}',${!count})">${count ? "Voltar para entrada e saída" : "Abrir contagem física"}</button></div></form>
+      <details><summary>Parâmetros do material</summary><form id="editform"><div class="formgrid">
+        <label>Consumo semanal manual<input name="manual" type="number" min="0" step="any" placeholder="Estimado: ${fmt(number(x.cd30) ? x.cd30 * 7 : null)}" value="${number(x.manual) ? x.manual : ""}"></label>
+        <label>Monitorar lista crítica<select name="monitor">${["Auto", "Sim", "Não"].map((m) => `<option ${x.monitor === m ? "selected" : ""}>${m}</option>`).join("")}</select></label>
+        <label>Meta atual<input readonly value="${fmt(d.target)}"></label></div><button class="btn" type="submit">Salvar parâmetros</button></form></details>
+      <h2 style="margin-top:24px">Códigos relacionados · saldos individuais</h2>${table(["Código", "Descrição", "Relação", "Sistêmico / data", "Físico / data"], html)}<p class="muted">Alternativas e membros da família têm saldos individuais.</p>`,
   );
-  $("editform").onsubmit = (e) => {
+  bindItemMovement(x);
+  $("editform").onsubmit = async (e) => {
     e.preventDefault();
-    if (failed) {
-      toast("Recarregue o estoque antes de editar.");
+    if (failed || dirty || operationalSaving) {
+      toast("Aguarde a sincronização do estoque para editar.");
       return;
     }
-    let f = new FormData(e.target),
-      old = {
-        s: x.s,
-        f: x.f,
-        sd: x.sd,
-        fd: x.fd,
-        manual: x.manual,
-        monitor: x.monitor,
-      },
-      v = (k) => (f.get(k) === "" ? null : Number(f.get(k)));
-    for (let k of ["s", "f", "manual"])
-      if (
-        v(k) !== null &&
-        (!number(v(k)) || v(k) < 0 || v(k) > Number.MAX_SAFE_INTEGER)
-      ) {
-        toast("Informe valores válidos e não negativos.");
-        return;
-      }
-    let changedS = v("s") !== x.s || f.has("cs"),
-      changedF = v("f") !== x.f || f.has("cf");
-    if (
-      (changedS && v("s") !== null && !f.get("sd")) ||
-      (changedF && v("f") !== null && !f.get("fd"))
-    ) {
-      toast("Informe a data de referência.");
-      return;
-    }
-    if (
-      (changedS &&
-        v("s") !== null &&
-        (!validDay(f.get("sd")) || (x.sd && f.get("sd") < x.sd))) ||
-      (changedF &&
-        v("f") !== null &&
-        (!validDay(f.get("fd")) || (x.fd && f.get("fd") < x.fd)))
-    ) {
-      toast("Data inválida, futura ou anterior ao último saldo.");
-      return;
-    }
-    if (changedS) {
-      x.s = v("s");
-      x.sd = x.s === null ? null : f.get("sd");
-      x.st = stamp();
-      x.source = x.s === null ? null : "Manual";
-      x.sCountDay = x.s === null ? day() : f.get("sd");
-    }
-    if (changedF) {
-      x.f = v("f");
-      x.fd = x.f === null ? null : f.get("fd");
-      x.ft = stamp();
-      x.fsource = "Manual";
-      x.fCountDay = x.f === null ? day() : f.get("fd");
-    }
-    x.manual = v("manual");
+    const f = new FormData(e.target);
+    const before = { manual: x.manual, monitor: x.monitor };
+    x.manual = f.get("manual") === "" ? null : Number(f.get("manual"));
     x.monitor = f.get("monitor");
+    if (before.manual === x.manual && before.monitor === x.monitor) return;
     state.audit.push({
       at: stamp(),
-      action: "Edição manual",
+      action: "Parâmetros do material",
       code: x.code,
-      detail: JSON.stringify({
-        antes: old,
-        depois: {
-          s: x.s,
-          f: x.f,
-          sd: x.sd,
-          fd: x.fd,
-          manual: x.manual,
-          monitor: x.monitor,
-        },
-      }),
+      detail: JSON.stringify({ antes: before, depois: { manual: x.manual, monitor: x.monitor } }),
     });
-    save();
+    if (!(await save())) return;
     closeModal();
     render();
-    toast("Registro atualizado. Exporte backup ao encerrar.");
+    toast("Parâmetros salvos.");
+  };
+}
+let operationalSaving = false;
+async function reloadOperationalState() {
+  const response = await hsbFetch("/api/state", { cache: "no-store" });
+  if (!response.ok) throw Error("Não foi possível atualizar o estoque. Recarregue a página.");
+  const fresh = await response.json();
+  state = fresh;
+  lastConfirmed = structuredClone(fresh);
+  revision = Number(response.headers.get("X-HSB-Revision"));
+  showLastChange(response.headers.get("X-HSB-Updated-At"));
+  cacheRows = null;
+}
+async function sendOperationalChange(path, operation) {
+  const response = await hsbFetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+    body: JSON.stringify(operation),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(Error(result.message || "O servidor não confirmou a alteração."), { status: response.status });
+  if (window.parent !== window) window.parent.postMessage({ type: "cyara:state-saved" }, location.origin);
+  return result;
+}
+function bindItemMovement(item) {
+  const form = $("item-movement");
+  const { mode, amount, day: referenceDay } = form.elements;
+  const output = $("item-movement-preview");
+  const status = $("item-movement-status");
+  const button = form.querySelector('button[type="submit"]');
+  let operation;
+  function preview() {
+    if (amount.value === "" || !amount.validity.valid) {
+      output.textContent = "";
+      return false;
+    }
+    const count = mode.value === "physical-count";
+    const add = mode.value === "entry";
+    const qty = Number(amount.value);
+    const balance = item.f ?? 0;
+    const total = count ? qty : add ? balance + qty : balance - qty;
+    const valid = qty <= Number.MAX_SAFE_INTEGER && (count || qty > 0) &&
+      (add || count || item.f !== null) && total >= 0 && total <= Number.MAX_SAFE_INTEGER;
+    output.textContent = valid
+      ? count ? "Novo físico: " + fmt(qty) : `Físico: ${fmt(balance)} ${add ? "+" : "−"} ${fmt(qty)} = ${fmt(total)}`
+      : "Confira a quantidade e o saldo disponível antes de lançar.";
+    return valid;
+  }
+  form.oninput = preview;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (operationalSaving || dirty || failed || !preview()) return;
+    const payload = { code: item.code, revision, mode: mode.value, amount: Number(amount.value), day: referenceDay.value };
+    if (!operation || Object.keys(payload).some((key) => payload[key] !== operation[key]))
+      operation = { ...payload, id: crypto.randomUUID() };
+    operationalSaving = button.disabled = true;
+    status.textContent = "Confirmando com o servidor…";
+    try {
+      await sendOperationalChange("/api/movements", operation);
+      closeModal();
+      try {
+        await reloadOperationalState();
+        render();
+        toast("Movimentação confirmada.");
+      } catch {
+        location.reload();
+      }
+    } catch (error) {
+      status.textContent = error.message;
+      if (error.status === 409) {
+        await reloadOperationalState().then(() => {
+          render();
+          edit(item.code, mode.value === "physical-count");
+          $("item-movement-status").textContent = error.message;
+        }).catch(() => { failed = true; });
+      }
+    } finally {
+      operationalSaving = button.disabled = false;
+    }
   };
 }
 // Local OOXML reader: no macro execution, no external connections.
@@ -1092,6 +1133,8 @@ async function resumeConferenceDraft() {
   }
   try {
     const result = await conferenceDraftApi({ day, event });
+    await refreshMirrorAttention();
+    if (current !== "conference") return;
     conferenceDraft = { ...result.draft, cloudVersion: result.version };
     receiptEvent = event;
     conferenceFilter = conferenceStatusFilter = "todos";
@@ -1140,6 +1183,155 @@ function suggestConferenceEvent() {
   $("receipt-event").value = receiptEvent;
   conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
+let attentionTab = "pending", attentionCode = "", mirrorAttention = null;
+let indexedAttention = null, trackedAttention = new Map();
+const noAttention = [];
+const attentionList = () => mirrorAttention ?? state.attention ?? noAttention;
+function attentionIndex() {
+  const source = attentionList();
+  if (source !== indexedAttention) {
+    indexedAttention = source;
+    trackedAttention = new Map(source.filter((item) => !item.done).map((item) => [item.code, item]));
+  }
+  return trackedAttention;
+}
+function attentionMatches(rows) {
+  const index = attentionIndex();
+  return [...new Set(rows.map((row) => row.code))].map((code) => index.get(code)).filter(Boolean);
+}
+async function refreshMirrorAttention() {
+  try {
+    const response = await hsbFetch("/api/attention", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (response.ok) mirrorAttention = (await response.json()).items;
+  } catch {}
+}
+function attentionBanner(items, showFilter = false) {
+  if (!items.length) return "";
+  return `<section class="attention-alert" role="status" aria-label="Itens de Atenção na manobra">
+    <h3>${items.length === 1 ? "1 item de Atenção na manobra" : items.length + " itens de Atenção na manobra"}</h3>
+    <ul>${items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.code)}</strong>
+      ${item.note ? `<span>${esc(item.note)}</span>` : ""}</li>`).join("")}</ul>
+    ${showFilter ? '<button type="button" class="btn" onclick="conferenceStatusFilter=\'attention\';conferenceRefresh()">Filtrar itens de Atenção</button>' : ""}
+    </section>`;
+}
+function confirmMirrorAttention(rows) {
+  const items = attentionMatches(rows);
+  if (!items.length) return true;
+  const sample = items.slice(0, 5).map((item) => item.code).join(", ");
+  const extra = items.length > 5 ? ` e mais ${items.length - 5}` : "";
+  return confirm(`Há ${items.length} itens de Atenção nesta manobra (${sample}${extra}). Confirma que revisou as orientações da checklist?`);
+}
+function attentionView() {
+  const list = state.attention ?? [];
+  const done = attentionTab === "done";
+  const writable = hasAccess("inventory.write");
+  return `<section class="panel attention-panel">
+    <h1>Atenção</h1><p>Acompanhe materiais por código. Quando um item pendente aparecer numa manobra, a conferência vai destacar o que precisa ser verificado.</p>
+    ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
+      <label>Buscar material por código ou nome<input id="attention-query" type="search" maxlength="120" autocomplete="off" aria-controls="attention-options" oninput="searchAttentionMaterial()"></label>
+      <div id="attention-options" aria-live="polite"></div>
+      <p id="attention-selected" aria-live="polite">${attentionCode ? esc(attentionCode + " · " + map.get(attentionCode)?.name) : ""}</p>
+      <label>O que precisa ser conferido? <span class="muted">(opcional)</span>
+        <textarea id="attention-note" maxlength="240" rows="2" placeholder="Ex.: verificar o lote e avisar a coordenação"></textarea></label>
+      <button class="btn primary" type="submit" id="attention-save" ${attentionCode ? "" : "disabled"}>Guardar na lista</button>
+    </form>` : ""}
+    <p id="attention-status" role="status"></p>
+    <div class="actions" aria-label="Filtrar checklist">
+      <button class="btn ${!done ? "primary" : ""}" type="button" aria-pressed="${!done}" onclick="setAttentionTab('pending')">Pendentes · ${list.filter((entry) => !entry.done).length}</button>
+      <button class="btn ${done ? "primary" : ""}" type="button" aria-pressed="${done}" onclick="setAttentionTab('done')">Concluídos · ${list.filter((entry) => entry.done).length}</button>
+    </div>
+    <ul class="attention-checklist">${[...list].filter((entry) => entry.done === done)
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
+        <small>Código ${esc(entry.code)} · ${time(entry.at)}</small>
+        ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}</div>
+        ${writable ? `<label class="attention-check"><input type="checkbox" ${entry.done ? "checked" : ""} onchange="toggleAttention(this,'${esc(entry.code)}')">Concluído</label>
+        <button type="button" class="btn" onclick="selectAttentionMaterial('${esc(entry.code)}')">Editar orientação</button>` : ""}</li>`).join("") ||
+        `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
+    </section>`;
+}
+function setAttentionTab(tab) {
+  const note = $("attention-note")?.value;
+  attentionTab = tab;
+  render();
+  if (note != null) $("attention-note").value = note;
+}
+function searchAttentionMaterial() {
+  const term = norm($("attention-query").value.trim());
+  const options = $("attention-options");
+  attentionCode = "";
+  $("attention-save").disabled = true;
+  $("attention-selected").textContent = "";
+  if (!term) {
+    options.replaceChildren();
+    return;
+  }
+  const matches = state.items.filter((item) => item.code === term ||
+    item.code.startsWith(term) || norm(item.name).includes(term))
+    .sort((a, b) => Number(b.code === term) - Number(a.code === term)).slice(0, 8);
+  options.innerHTML = matches.map((item) => `<button class="btn" type="button" onclick="selectAttentionMaterial('${esc(item.code)}')">
+    ${esc(item.code)} · ${esc(item.name)}</button>`).join("") || "<p>Nenhum material encontrado.</p>";
+}
+function selectAttentionMaterial(code) {
+  const item = map.get(code);
+  if (!item) return;
+  attentionCode = code;
+  $("attention-query").value = code;
+  $("attention-options").replaceChildren();
+  $("attention-selected").textContent = code + " · " + item.name;
+  $("attention-save").disabled = false;
+  $("attention-note").value = (state.attention ?? []).find((entry) => entry.code === code)?.note ?? "";
+  $("attention-note").focus();
+}
+async function updateAttention(change) {
+  const status = $("attention-status");
+  if (operationalSaving || dirty || failed) {
+    status.textContent = "Aguarde a sincronização antes de mudar a lista.";
+    return false;
+  }
+  operationalSaving = true;
+  status.textContent = "Confirmando na lista de Atenção…";
+  try {
+    await sendOperationalChange("/api/attention", { ...change, revision });
+    try {
+      await reloadOperationalState();
+    } catch {
+      location.reload();
+      return true;
+    }
+    mirrorAttention = null;
+    attentionCode = "";
+    attentionTab = change.done ? "done" : "pending";
+    render();
+    if ($("attention-status")) $("attention-status").textContent = "Checklist atualizada.";
+    return true;
+  } catch (error) {
+    if (error.status === 409) {
+      const oldNote = $("attention-note")?.value;
+      await reloadOperationalState().then(() => {
+        render();
+        if (attentionCode && oldNote !== undefined && $("attention-note")) $("attention-note").value = oldNote;
+      }).catch(() => {});
+    }
+    if ($("attention-status")) $("attention-status").textContent = error.message;
+    return false;
+  } finally {
+    operationalSaving = false;
+  }
+}
+function saveAttentionForm(event) {
+  event.preventDefault();
+  if (!attentionCode) return;
+  const note = $("attention-note").value;
+  const done = (state.attention ?? []).find((entry) => entry.code === attentionCode)?.done ?? false;
+  void updateAttention({ code: attentionCode, note, done });
+}
+async function toggleAttention(input, code) {
+  const done = input.checked;
+  input.disabled = true;
+  if (!(await updateAttention({ code, done }))) input.checked = !done;
+  input.disabled = false;
+}
 function conferenceCategory(r) {
   const segment = norm(r.segment).trim();
   if (/^medicamentos?\b/.test(segment)) return "medicamentos";
@@ -1163,7 +1355,8 @@ function conferenceNextPending() {
 function matchesConferenceStatus(row) {
   return conferenceStatusFilter === "todos" ||
     (conferenceStatusFilter === "pendentes" && row.confirmed === null) ||
-    (conferenceStatusFilter === "faltas" && row.confirmed === 0);
+    (conferenceStatusFilter === "faltas" && row.confirmed === 0) ||
+    (conferenceStatusFilter === "attention" && attentionIndex().has(row.code));
 }
 function visibleConferenceRows() {
   if (!conferenceDraft) return [];
@@ -1193,11 +1386,14 @@ function conferenceRows() {
   const rows = visibleConferenceRows();
   const readOnly = Boolean(conferenceBlockReason(conferenceDraft));
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p>${conferenceSummary(done, readOnly)}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  const tracked = attentionMatches(conferenceDraft.recs);
+  const index = attentionIndex();
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p>${attentionBanner(tracked, true)}${conferenceSummary(done, readOnly)}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small></div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+<option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}</div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1261,6 +1457,7 @@ async function conferenceLoad(input) {
   try {
     const event = $("receipt-event").value.trim() || "principal";
     const data = await readManobra(file, event, true);
+    await refreshMirrorAttention();
     if (current !== "conference") return;
     if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
       if (conferenceDraft.date === data.date && conferenceEvent(conferenceDraft) === event)
@@ -1337,6 +1534,8 @@ async function conferenceFinish() {
   conferenceSaving = true;
   $("conference-content").querySelector(".conference-end button").disabled = true;
   try {
+    await refreshMirrorAttention();
+    if (!confirmMirrorAttention(recs)) return;
     if (!(await persistConferenceDraft())) {
       conferenceMessage("A checklist precisa estar sincronizada para finalizar. Confira o rascunho da sua conta.");
       return;
@@ -1531,7 +1730,7 @@ function importView() {
     ) +
     `<div class="drop" id="drop"><h2>Carregar espelho preenchido</h2><p>Selecione ou arraste um .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="inputfile" type="file" accept=".xlsx,.xlsm"><button class="btn primary" onclick="$('inputfile').click()">Importar espelho preenchido</button><div id="loading" class="muted" role="status"></div></div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador ao revisar uma manobra. Use outro identificador para uma segunda manobra independente do mesmo dia.</p></details>` +
     (p
-      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p><div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A coluna Confirmação representa a entrada recebida. Revisões aplicam apenas a diferença da entrada anterior. Data, código e identificador distinguem cada manobra. Correções manuais da mesma data ou de data posterior são preservadas. A referência física importada não representa uma nova contagem manual.</p><div class="actions" style="margin:15px 0">${receiptBeforeReset(p.date) ? `<p role="status">${esc(receiptBeforeReset(p.date))}</p>` : '<button class="btn primary" onclick="commitImport()">Confirmar importação</button>'}<button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
+      ? `<div class="panel"><h2>Prévia da importação</h2><p>${esc(p.file)} · ${br(p.date)}</p>${attentionBanner(attentionMatches(p.recs))}<div class="grid" style="margin-top:12px">${kpi("Registros", p.recs.length, "Linhas válidas")}${kpi("Não cadastrados", p.unknown, "Não alteram estoque", "gold")}${kpi("Saldo do espelho ausente", p.missing, "Conferência do arquivo", "gold")}${kpi("Duplicados exatos", p.duplicates, "Não serão incluídos")}</div><p>Mesmo código e mesma data com dados diferentes: ${p.conflicts}. A coluna Confirmação representa a entrada recebida. Revisões aplicam apenas a diferença da quantidade da entrada anterior.</p><div class="actions" style="margin:15px 0">${receiptBeforeReset(p.date) ? `<p role="status">${esc(receiptBeforeReset(p.date))}</p>` : '<button class="btn primary" onclick="commitImport()">Confirmar importação</button>'}<button class="btn" onclick="pending=null;render()">Cancelar</button></div>${table(
           ["Código", "Descrição", "Saldo", "Solicitado", "Confirmado"],
           p.recs
             .slice(0, 10)
@@ -1580,6 +1779,7 @@ async function loadFile(f) {
     let p = await readManobra(f, event),
       keys = new Set(activeReceipts().map(recKey)),
       dates = new Set(state.receipts.map((r) => receiptIdentity(r)));
+    await refreshMirrorAttention();
     if (seq !== loadSeq || current !== "import") return;
     p.duplicates = p.recs.filter((r) => keys.has(recKey(r))).length;
     p.conflicts = p.recs.filter(
@@ -1596,8 +1796,9 @@ async function loadFile(f) {
     }
   }
 }
-function commitImport() {
-  if (failed) {
+let importCommitting = false;
+async function commitImport() {
+  if (failed || dirty || importCommitting) {
     toast("Recarregue o estoque antes de fazer novos lançamentos.");
     return;
   }
@@ -1608,7 +1809,10 @@ function commitImport() {
     toast(oldMirror);
     return;
   }
+  importCommitting = true;
   try {
+    await refreshMirrorAttention();
+    if (current !== "import" || pending !== p || !confirmMirrorAttention(p.recs)) return;
     if (
       p.conflicts &&
       !confirm(
@@ -1628,8 +1832,11 @@ function commitImport() {
         count: plan.receipts.length,
         loaded: at,
       });
+    if (plan.receipts.length && !(await save())) {
+      toast("A gravação não foi confirmada. Atualize o estoque antes de tentar novamente.");
+      return;
+    }
     pending = null;
-    if (plan.receipts.length) save();
     render();
     toast(
       plan.receipts.length +
@@ -1639,6 +1846,8 @@ function commitImport() {
     );
   } catch (error) {
     toast(error.message);
+  } finally {
+    importCommitting = false;
   }
 }
 function auditView() {
@@ -2409,7 +2618,7 @@ function displayStockPdfPreview(result) {
   const output = $("stock-pdf-status");
   const confirmButton = $("stock-pdf-confirm");
   const details = $("stock-pdf-codes");
-  output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF. ${result.changed} terão novo valor, ${result.cleared} ficarão sem referência e ${result.newCodes} códigos serão incluídos.` +
+  output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF. ${result.changed} terão novo valor, ${result.preserved ?? 0} saldos de códigos ausentes serão mantidos e ${result.newCodes} códigos serão incluídos.` +
     (result.officialCatalogRestored ? ` O cadastro SLO recuperará também ${result.officialCatalogRestored} códigos sem saldo no PDF.` : "") +
     (result.already ? " Este exato PDF já foi gravado." :
       result.date !== day() ? " Para gravar, selecione o PDF de hoje." :
@@ -2441,7 +2650,7 @@ async function checkStockPdf(file, apply = false) {
   if (apply && (!stockPdfSelection || !confirm(
     (stockPdfSelection.replacement ? "Substituir a posição sistêmica de hoje? " : "Registrar a posição sistêmica de hoje? ") +
     (stockPdfSelection.newCodes ? `O cadastro receberá ${stockPdfSelection.newCodes} novos códigos. ` : "") +
-    "O físico dos itens existentes será preservado.",
+    "Os saldos dos códigos ausentes no PDF e o físico dos itens existentes serão preservados.",
   ))) return;
   stockPdfBusy = true;
   if (!apply) stockPdfSelection = null;
@@ -2816,6 +3025,7 @@ async function emailLoad(f) {
   render();
   try {
     let p = await readManobra(f, event);
+    await refreshMirrorAttention();
     if (seq !== emailSeq || current !== "email") return;
     emailBusy = false;
     emailPrepare(p);
@@ -3099,6 +3309,7 @@ function emailView() {
       (saved.length ? '<button class="btn primary" onclick="openConferenceNS()">Usar última conferência</button>' : "") + picker + (p ? '<button type="button" class="btn" onclick="focusNSPreview()">Ir à prévia do NS</button>' : ""),
     ) +
     `<div class="drop hideprint" id="email-drop"><p>Arquivo .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Carregar espelho para o NS"}</button>${emailError ? `<p class="redtext" role="alert">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></details>` +
+    (p ? attentionBanner(attentionMatches(p.recs)) : "") +
     (p
       ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? '<button class="btn" onclick="navigate(\'conference\')">Voltar à conferência</button>' : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')

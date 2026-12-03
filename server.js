@@ -175,6 +175,12 @@ function applyChanges(state, delta, actor, at) {
     else
       state[key].push(...delta[key].map((batch) => ({ ...batch, loaded: at })));
   }
+  const attention = new Map((state.attention ?? []).filter((item) => !item.done).map((item) => [item.code, item]));
+  for (const row of plan.receipts) {
+    const item = attention.get(row.code);
+    if (item) state.audit.push({ at, actor, code: row.code, action: "Item de Atenção na manobra",
+      detail: JSON.stringify({ day: row.day, manobra: row.event || "principal", arquivo: row.file, orientacao: item.note }) });
+  }
   if (delta.settings) state.settings = delta.settings;
   return state;
 }
@@ -240,8 +246,9 @@ app.get("/health", (_, res) =>
     authVersion: 4,
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
-    stockPdfVersion: 2,
-    operationVersion: 4,
+    stockPdfVersion: 3,
+    operationVersion: 5,
+    attentionVersion: 1,
   }),
 );
 app.use(
@@ -276,6 +283,50 @@ app.get("/api/state", (req, res) => {
 app.get("/api/revision", (req, res) => {
   if (auth.requirePermission(req, res, "inventory.read"))
     res.json(revisionInfo.get());
+});
+app.get("/api/attention", (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.read")) return;
+  const { list } = db.prepare("SELECT json_extract(body, '$.attention') AS list FROM inventory WHERE id=1").get();
+  res.json({ items: list ? JSON.parse(list) : [] });
+});
+app.post("/api/attention", express.json({ limit: "4kb" }), (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.write")) return;
+  const { code, note, done, revision } = req.body ?? {};
+  if (typeof code !== "string" || !/^\d+$/.test(code) ||
+      typeof done !== "boolean" || (note !== undefined && (typeof note !== "string" || note.length > 240)))
+    return res.status(422).json({ message: "Confira o código e escreva uma orientação de até 240 caracteres." });
+  const current = one.get();
+  if (revision !== current.rev)
+    return res.status(409).json({ message: "O estoque mudou em outro aparelho. Recarregue a lista antes de salvar." });
+  const state = JSON.parse(current.body);
+  if (!state.items.some((item) => item.code === code))
+    return res.status(422).json({ message: "Escolha um material com código oficial no cadastro." });
+  state.attention ??= [];
+  const previous = state.attention.find((item) => item.code === code);
+  if (!previous && (done || note === undefined))
+    return res.status(422).json({ message: "Este material ainda não está na lista de Atenção." });
+  const instructions = note?.trim() ?? previous.note;
+  if (previous?.note === instructions && previous.done === done)
+    return res.json({ revision: current.rev, updatedAt: current.updatedAt });
+  const at = new Date().toISOString();
+  const item = { code, note: instructions, done, at };
+  if (previous) Object.assign(previous, item);
+  else state.attention.push(item);
+  const action = done ? "Atenção concluída" : !previous ? "Atenção adicionada" : "Atenção atualizada";
+  state.audit.push({ at, code, action, detail: instructions, actor: actorFor(req) });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!update.run(JSON.stringify(state), at, current.rev).changes) {
+      db.exec("ROLLBACK");
+      return res.status(409).json({ message: "O estoque mudou. Recarregue a lista e tente novamente." });
+    }
+    auth.recordAuthor(req, current.rev + 1, at, "attention");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  res.json({ revision: current.rev + 1, updatedAt: at });
 });
 const draftGuard = (req, res, next) => {
   if (auth.requirePermission(req, res, "receipts.import") &&
@@ -360,7 +411,7 @@ app.post("/api/stock-pdf", (req, res, next) => {
     const previousCatalog = new Map(knownPdfCodes.map((row) => [row.code, row]));
     const unknown = [...balances.keys()].filter((code) => !catalog.has(code))
       .map((code) => ({ code, ...descriptions.get(code), ...previousCatalog.get(code), ...officialAdditions.get(code) }));
-    const cleared = state.items.filter((row) => row.s !== null && !balances.has(row.code)).length;
+    const preserved = state.items.filter((row) => row.s !== null && !balances.has(row.code)).length;
     const previous = state.audit.findLast((event) => event.action === "Importação diária de saldo sistêmico" &&
       event.detail.startsWith(date + " "));
     const previousDigest = previous?.detail.match(/SHA-256 ([a-f0-9]{64})$/)?.[1] ?? null;
@@ -374,7 +425,7 @@ app.post("/api/stock-pdf", (req, res, next) => {
     const changed = changedRows.length;
     const incomplete = unknown.filter((row) => !row.name).map((row) => row.code);
     const missingOfficial = restoreSlo.filter((row) => !balances.has(row.code));
-    const preview = { date, pages, items: balances.size, cleared, changed, newCodes: unknown.length,
+    const preview = { date, pages, items: balances.size, preserved, changed, newCodes: unknown.length,
       officialCatalogRestored: missingOfficial.length, balanceChanges,
       unknown: unknown.slice(0, 12).map(({code, name, unit}) => ({ code, name, unit })),
       incomplete, revision: current.rev, digest, already, replacement, canReplace };
@@ -402,16 +453,16 @@ app.post("/api/stock-pdf", (req, res, next) => {
     })));
     for (const row of state.items) {
       const balance = balances.get(row.code);
-      if (balance === undefined && row.s === null) continue;
-      row.s = balance ?? null;
-      row.sd = balance === undefined ? null : date;
+      if (balance === undefined) continue;
+      row.s = balance;
+      row.sd = date;
       row.st = at;
-      row.source = balance === undefined ? null : "Espelho";
+      row.source = "Espelho";
       row.sCountDay = date;
     }
     const actor = actorFor(req);
     state.audit.push({ at, action: "Importação diária de saldo sistêmico", code: "",
-      detail: `${date} · ${pages} páginas · ${balances.size} códigos · ${changed} alterados · ${cleared} sem referência · ${unknown.length} novos no relatório${missingOfficial.length ? " · " + missingOfficial.length + " recuperados do catálogo" : ""}${previousDigest ? " · Corrige " + previousDigest : ""} · SHA-256 ${digest}`, actor });
+      detail: `${date} · ${pages} páginas · ${balances.size} códigos no PDF · ${changed} alterados · ${preserved} saldos de códigos ausentes preservados · ${unknown.length} novos no relatório${missingOfficial.length ? " · " + missingOfficial.length + " recuperados do catálogo" : ""}${previousDigest ? " · Corrige " + previousDigest : ""} · SHA-256 ${digest}`, actor });
     if (!validBackup(state, [...knownPdfCodes, ...additions])) throw Error("O conjunto de saldos não passou na validação do estoque.");
     db.exec("BEGIN IMMEDIATE");
     try {

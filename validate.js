@@ -61,6 +61,10 @@ export function validBackup(v, pdfCatalog = []) {
       v?.version === 1 &&
       Array.isArray(v.items) &&
       codes.size === v.items.length &&
+      (v.attention === undefined ||
+        (Array.isArray(v.attention) && new Set(v.attention.map((entry) => entry.code)).size === v.attention.length &&
+          v.attention.every((entry) => codes.has(entry.code) && text(entry.note) &&
+            entry.note.length <= 240 && typeof entry.done === "boolean" && entry.at !== null && ts(entry.at)))) &&
       seed.items.every((x) => codes.has(x.code)) &&
       (sloCatalog.every((x) => codes.has(x.code)) || sloCatalog.every((x) => !codes.has(x.code))) &&
       v.items.every((x) => {
