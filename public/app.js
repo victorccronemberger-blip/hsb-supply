@@ -1436,6 +1436,13 @@ function conferenceSourceLabel(row) {
   if (row.invoiceLines?.length) return "Espelho e nota fiscal";
   return "Só no espelho";
 }
+function matchesConferenceDocument(row) {
+  if (!conferenceInvoiceFilter) return true;
+  if (conferenceInvoiceFilter === "mirror") return !row.invoiceOnly;
+  if (conferenceInvoiceFilter === "unlinked") return !row.invoiceLines?.length;
+  if (conferenceInvoiceFilter === "invoice-only") return row.invoiceOnly === true;
+  return row.invoiceLines?.some((line) => line.number === conferenceInvoiceFilter);
+}
 function matchesConferenceStatus(row) {
   const qty = conferenceVisibleQuantity(row);
   return conferenceStatusFilter === "todos" ||
@@ -1450,8 +1457,7 @@ function visibleConferenceRows() {
     (r) =>
       (conferenceFilter === "todos" ||
         conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
-      (!conferenceInvoiceFilter || (conferenceInvoiceFilter === "unlinked" ? !r.invoiceLines?.length :
-        r.invoiceLines?.some((line) => line.number === conferenceInvoiceFilter))) &&
+      matchesConferenceDocument(r) &&
       (!q || (q.startsWith("cod:") ? r.code === q.slice(4).trim() : norm(r.code + " " + r.name).includes(q))),
   );
 }
@@ -1489,7 +1495,9 @@ function conferenceInvoiceFilterControl() {
   const notes = conferenceDraft.notes ?? [];
   if (!notes.length) return "";
   return `<label>Documento<select aria-label="Conferir por documento" onchange="conferenceInvoiceFilter=this.value;conferenceRefresh()">
-    <option value="">Todos os itens</option>${conferenceDraft.mode === "mixed" ? `<option value="unlinked" ${conferenceInvoiceFilter === "unlinked" ? "selected" : ""}>Espelho sem NF vinculada</option>` : ""}
+    <option value="">Todos os itens</option>${conferenceDraft.mode === "mixed" ?
+      [["mirror", "Espelho completo"], ["unlinked", "Espelho sem NF vinculada"], ["invoice-only", "Só nas notas"]].map(([value, label]) =>
+        `<option value="${value}" ${conferenceInvoiceFilter === value ? "selected" : ""}>${label}</option>`).join("") : ""}
     ${conferenceInvoiceOptions(notes, conferenceInvoiceFilter)}</select></label>`;
 }
 function conferenceInvoicePanel(readOnly) {
@@ -1523,10 +1531,11 @@ function conferenceRowInputs(row, readOnly) {
   const code = esc(row.code);
   const lines = row.invoiceLines ?? [];
   const outstanding = (conferenceDraft.notes ?? []).filter((note) => !lines.some((line) => line.number === note));
+  const noteFilter = (conferenceDraft.notes ?? []).includes(conferenceInvoiceFilter) ? conferenceInvoiceFilter : "";
   const mismatch = conferenceInvoiceMismatch(row);
   const allocation = row.invoiceLines?.length ? `<p data-invoice-total>${conferenceInvoiceTotal(row)}</p>
     <p data-invoice-mismatch class="attention-alert" ${mismatch ? "" : "hidden"}>${mismatch}</p>
-    ${lines.map((line, index) => (!conferenceInvoiceFilter || conferenceInvoiceFilter === line.number) ? `<div class="invoice-line">
+    ${lines.map((line, index) => (!noteFilter || noteFilter === line.number) ? `<div class="invoice-line">
       <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
       <label>Recebido na NF<input data-invoice-received="${index}" aria-label="Recebido ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.confirmed ?? ""}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.value)"></label></div>
       <label class="conference-missing"><input data-invoice-missing="${index}" type="checkbox" ${verify} ${line.confirmed === 0 ? "checked" : ""} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.checked?'0':'')"> Faltou nesta NF</label>
