@@ -921,6 +921,13 @@
       .stocktake-line dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
       .stocktake-line-actions { display: flex; flex-wrap: wrap; gap: 8px; }
       .stocktake-line-actions .btn { min-height: 44px; }
+      #stocktake-form [hidden] { display: none; }
+      .stocktake-mode { justify-self: start; min-height: 44px; }
+      .stocktake-mode[aria-pressed="true"] { background: #e4effd; border-color: #6c91b6; color: #173e70; }
+      .stocktake-photo-box { display: grid; justify-items: start; gap: 8px; padding: 10px; border-radius: 9px; background: #f2f6fa; }
+      .stocktake-photo-box small:empty { display: none; }
+      .stocktake-photo-box img { max-width: 100%; max-height: 180px; border-radius: 8px; object-fit: contain; }
+      .stocktake-photo-line { grid-template-columns: minmax(0, 1fr) auto; }
       .stocktake-tag { display: inline-block; padding: 4px 8px; border-radius: 5px; background: #eef2f6; font-weight: 700; }
       .stocktake-tag.short { background: #fff1d1; color: #624711; }
       .stocktake-tag.excess { background: #e4effd; color: #173e70; }
@@ -934,10 +941,10 @@
       }
     </style>
     <meta name="theme-color" content="#102d42" />
-    <link rel="manifest" href="/assets/app.webmanifest?v=4d0dc20439fa3455" />
-    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=4d0dc20439fa3455" />
-    <link rel="stylesheet" href="/assets/mobile.css?v=4d0dc20439fa3455" />
-  <script src="/assets/api.js?v=4d0dc20439fa3455"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=4d0dc20439fa3455"></head>
+    <link rel="manifest" href="/assets/app.webmanifest?v=bdcef1f7488dfe42" />
+    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=bdcef1f7488dfe42" />
+    <link rel="stylesheet" href="/assets/mobile.css?v=bdcef1f7488dfe42" />
+  <script src="/assets/api.js?v=bdcef1f7488dfe42"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=bdcef1f7488dfe42"></head>
   <body>
     <aside class="app-sidebar" id="menu">
       <button id="close-menu" class="menu-close" aria-label="Fechar menu">
@@ -1031,6 +1038,6 @@
       type="file"
       accept=".json,application/json"
     />
-    <script src="/assets/zxing-browser.min.js?v=4d0dc20439fa3455" defer></script><script src="/assets/camera.js?v=4d0dc20439fa3455" defer></script><script src="/assets/bootstrap.js?v=4d0dc20439fa3455" defer></script>
+    <script src="/assets/zxing-browser.min.js?v=bdcef1f7488dfe42" defer></script><script src="/assets/camera.js?v=bdcef1f7488dfe42" defer></script><script src="/assets/bootstrap.js?v=bdcef1f7488dfe42" defer></script>
   </body>
 </html>

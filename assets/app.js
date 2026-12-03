@@ -2014,6 +2014,7 @@ let stocktakeSession = null, stocktakeHistory = [], stocktakePrivateDrafts = [],
 let stocktakeLoading = false, stocktakeSaving = false, stocktakeExporting = false, stocktakeWatching = false;
 let stocktakeWatchUnavailable = false;
 let stocktakeCode = "", stocktakeCorrecting = false, stocktakeFilter = "all", stocktakeInputVersion = null, stocktakeLineVersion = null;
+let stocktakeUnidentified = false, stocktakePhoto = "", stocktakePhotoLoading = false, stocktakePhotoGeneration = 0;
 const stocktakeFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
 const stocktakeQty = (value) => value === null ? "—" : stocktakeFormat.format(value);
 const stocktakePendingKey = "cyara:stocktake-pending:" + (window.hsbBoot.account?.user?.id || "bootstrap");
@@ -2046,6 +2047,8 @@ async function loadStocktake(id) {
     stocktakeWatchUnavailable = false;
     stocktakeCode = "";
     stocktakeCorrecting = false;
+    stocktakeUnidentified = false;
+    clearStocktakePhoto();
     stocktakeMessage = stocktakePending ? "Há uma operação aguardando confirmação. Verifique antes de continuar." : "";
   } catch (error) {
     stocktakeMessage = error.message || "O inventário está temporariamente indisponível.";
@@ -2084,7 +2087,7 @@ async function watchStocktake() {
       $("stocktake-summary").innerHTML = stocktakeSummary();
       $("stocktake-list").innerHTML = stocktakeList();
       const finish = $("stocktake-finish");
-      if (finish) finish.disabled = !fresh.session.entries.length;
+      if (finish) finish.disabled = !stocktakeHasItems(fresh.session);
       const selection = $("stocktake-selected");
       const counted = fresh.session.entries.find((entry) => entry.code === stocktakeCode);
       if (selection && stocktakeCorrecting && (!counted ||
@@ -2092,11 +2095,13 @@ async function watchStocktake() {
         selection.textContent = counted ? "Outra pessoa alterou este total. Selecione a linha novamente para corrigir." :
           "Outra pessoa removeu este item. Selecione o material novamente para adicionar uma nova contagem.";
         $("stocktake-add").disabled = true;
+        $("stocktake-add").dataset.conflict = "1";
       } else if (selection && !stocktakeCorrecting && counted) {
         selection.textContent = counted.code + " · " + counted.name + " · Já contado: " + stocktakeQty(counted.qty);
       } else if (selection && !stocktakeCorrecting && stocktakeCode && observed.entries.some((entry) => entry.code === stocktakeCode)) {
         selection.textContent = "Outra pessoa removeu este item. Selecione o material novamente para adicionar uma nova contagem.";
         $("stocktake-add").disabled = true;
+        $("stocktake-add").dataset.conflict = "1";
       }
     }
   } catch {
@@ -2131,13 +2136,25 @@ function stocktakeRows() {
   return [...entries].reverse().filter((entry) =>
     stocktakeFilter === "all" || stocktakeStatus(entry).tone === stocktakeFilter);
 }
+const pendingStocktakePhotos = (session) => (session?.photos ?? []).filter((photo) => photo.status === "pending");
+const stocktakeHasItems = (session) => !!(session.entries.length || pendingStocktakePhotos(session).length);
 function stocktakeList() {
   if (!stocktakeSession) return "";
   const canCorrect = !stocktakeSession.closed && hasAccess("inventory.write") && !stocktakePending;
-  return stocktakeRows().map((entry) => {
+  const photos = stocktakeSession.photos ?? [];
+  const photoCounts = new Map();
+  for (const photo of photos) {
+    if (photo.status === "linked") photoCounts.set(photo.code, (photoCounts.get(photo.code) ?? 0) + 1);
+  }
+  const unidentified = pendingStocktakePhotos(stocktakeSession).map((photo) => `<article class="stocktake-line stocktake-photo-line">
+    <div><small>Código a identificar</small><strong>Item com foto · ${stocktakeQty(photo.qty)} un.</strong>
+      <small>Registrado por ${esc(photo.who)}</small>${photo.note ? `<p>${esc(photo.note)}</p>` : ""}</div>
+    ${canCorrect ? `<div class="stocktake-line-actions"><button type="button" class="btn" onclick="removeStocktakePhoto('${esc(photo.id)}')">Remover item</button></div>` : ""}</article>`);
+  const identified = stocktakeRows().map((entry) => {
     const summary = stocktakeStatus(entry);
     return `<article class="stocktake-line"><div><small>${esc(entry.code)}</small><strong>${esc(entry.name)}</strong>
       ${entry.countedBy ? `<small>Último registro por ${esc(entry.countedBy)}</small>` : ""}
+      ${photoCounts.has(entry.code) ? `<small>Fotos anexadas: ${photoCounts.get(entry.code)}</small>` : ""}
       ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}</div>
       <dl><div><dt>Sistêmico na abertura</dt><dd>${stocktakeQty(entry.system)}</dd></div><div><dt>Físico contado</dt><dd>${stocktakeQty(entry.qty)}</dd></div>
       <div><dt>Diferença</dt><dd>${summary.delta > 0 ? "+" : ""}${stocktakeQty(summary.delta)}</dd></div></dl>
@@ -2147,21 +2164,23 @@ function stocktakeList() {
         <button type="button" class="btn" onclick="chooseStocktakeCode('${esc(entry.code)}',true)">Corrigir total</button>
         <button type="button" class="btn" onclick="removeStocktakeItem('${esc(entry.code)}')">Remover item</button>
       </div>` : ""}</div></article>`;
-  }).join("") || '<p class="stocktake-empty">Nenhum material neste filtro.</p>';
+  });
+  return [...unidentified, ...identified].join("") || '<p class="stocktake-empty">Nenhum material neste filtro.</p>';
 }
 function stocktakeSummary() {
   const entries = stocktakeSession?.entries ?? [];
   const metrics = entries.map(stocktakeStatus);
   const divergences = metrics.filter(({ tone }) => tone === "short" || tone === "excess").length;
   const missing = metrics.filter(({ tone }) => tone === "neutral").length;
+  const pending = pendingStocktakePhotos(stocktakeSession).length;
   return `<div><strong>${entries.length}</strong> materiais contados</div>
+    ${pending ? `<div><strong>${pending}</strong> com código a identificar</div>` : ""}
     <div><strong>${divergences}</strong> divergências</div><div><strong>${missing}</strong> sem referência</div>`;
 }
 function stocktakeView() {
   const s = stocktakeSession;
   const writable = hasAccess("inventory.write");
   const disabled = stocktakeSaving || !!stocktakePending;
-  const entries = s?.entries ?? [];
   const history = stocktakeHistory.length
     ? `<label>Inventários concluídos<select aria-label="Inventários concluídos" onchange="if(this.value)loadStocktake(this.value)">
       <option value="">Selecione um inventário</option>${stocktakeHistory.map((row) =>
@@ -2190,21 +2209,34 @@ function stocktakeView() {
       <button type="button" class="btn primary" id="stocktake-export" onclick="exportStocktake()">Baixar relatório de divergências</button>`
       : writable ? `<form id="stocktake-form" onsubmit="submitStocktake(event)">
       <fieldset ${disabled ? "disabled" : ""}><legend>Registrar contagem</legend>
-        <label>Buscar material<input type="search" id="stocktake-search" maxlength="120" autocomplete="off" placeholder="Código, P12 ou descrição" oninput="searchStocktake()"></label>
+        <button type="button" class="btn stocktake-mode" id="stocktake-no-code" aria-pressed="false" onclick="selectUnidentifiedStocktake(!stocktakeUnidentified)">Item sem código identificado</button>
+        <label id="stocktake-search-field">Buscar material<input type="search" id="stocktake-search" maxlength="120" autocomplete="off" placeholder="Código, P12 ou descrição" oninput="searchStocktake()"></label>
         <div id="stocktake-suggestions" aria-live="polite"></div>
         <p id="stocktake-selected" role="status"></p>
         <div class="stocktake-form-fields"><label><span id="stocktake-qty-label">Quantidade desta contagem</span><input id="stocktake-qty" type="text" inputmode="decimal" maxlength="24" required></label>
         <label>Observação<input id="stocktake-note" type="text" maxlength="240" placeholder="Ex.: prateleira ou lote"></label></div>
+        <div class="stocktake-photo-box"><strong id="stocktake-photo-label">Foto do item (opcional)</strong>
+          <div class="stocktake-line-actions">
+            <button type="button" class="btn" onclick="$('stocktake-camera-file').click()">Tirar foto</button>
+            <button type="button" class="btn" onclick="$('stocktake-gallery-file').click()">Escolher da galeria</button>
+            <button type="button" class="btn" id="stocktake-clear-photo" onclick="clearStocktakePhoto();updateStocktakePhoto()" ${stocktakePhoto ? "" : "hidden"}>Retirar foto</button>
+          </div>
+          <input id="stocktake-camera-file" type="file" accept="image/*" capture="environment" hidden onchange="readStocktakePhoto(this)">
+          <input id="stocktake-gallery-file" type="file" accept="image/*" hidden onchange="readStocktakePhoto(this)">
+          <img id="stocktake-photo-preview" alt="Prévia da foto do item" ${stocktakePhoto ? `src="data:image/jpeg;base64,${esc(stocktakePhoto)}"` : "hidden"}>
+          <small id="stocktake-photo-feedback" role="status"></small>
+        </div>
         <button type="submit" class="btn primary" id="stocktake-add" disabled>Adicionar à contagem</button>
       </fieldset></form>` : ""}
     <label class="stocktake-filter">Exibir<select aria-label="Filtrar contagem" onchange="stocktakeFilter=this.value;$('stocktake-list').innerHTML=stocktakeList()">
       ${[["all","Todos os contados"],["short","Só faltas"],["excess","Só sobras"],["ok","Só conferidos"],["neutral","Sem referência"]].map(([value,label]) =>
         `<option value="${value}" ${stocktakeFilter === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     <div id="stocktake-list">${stocktakeList()}</div>
-    ${!s.closed && writable ? `<button type="button" id="stocktake-finish" class="btn" onclick="finishStocktake()" ${!entries.length || disabled ? "disabled" : ""}>Finalizar inventário</button>` : ""}`}
+    ${!s.closed && writable ? `<button type="button" id="stocktake-finish" class="btn" onclick="finishStocktake()" ${!stocktakeHasItems(s) || disabled ? "disabled" : ""}>Finalizar inventário</button>` : ""}`}
   </section>`;
 }
 function searchStocktake() {
+  if (stocktakeUnidentified) return;
   const query = norm($("stocktake-search").value.trim());
   stocktakeCode = "";
   stocktakeCorrecting = false;
@@ -2212,6 +2244,7 @@ function searchStocktake() {
   $("stocktake-qty-label").textContent = "Quantidade desta contagem";
   $("stocktake-add").textContent = "Adicionar à contagem";
   $("stocktake-add").disabled = true;
+  delete $("stocktake-add").dataset.conflict;
   const matches = query ? state.items.filter((item) =>
     item.code.startsWith(query) || norm(item.p12).includes(query) || norm(item.name).includes(query))
     .sort((a, b) => Number(b.code === query) - Number(a.code === query)).slice(0, 8) : [];
@@ -2224,6 +2257,7 @@ function chooseStocktakeCode(code, correct = false) {
   if (!item || stocktakeSaving || stocktakePending || !$("stocktake-form")) return;
   const counted = stocktakeSession.entries.find((entry) => entry.code === code);
   if (correct && !counted) return;
+  if (stocktakeUnidentified) selectUnidentifiedStocktake(false);
   stocktakeCode = code;
   stocktakeCorrecting = correct;
   stocktakeInputVersion = stocktakeSession.version;
@@ -2236,19 +2270,98 @@ function chooseStocktakeCode(code, correct = false) {
   $("stocktake-qty").value = correct ? counted.qty : "";
   $("stocktake-note").value = correct ? counted.note : "";
   $("stocktake-add").textContent = correct ? "Salvar correção do total" : "Adicionar à contagem";
-  $("stocktake-add").disabled = false;
+  delete $("stocktake-add").dataset.conflict;
+  $("stocktake-add").disabled = stocktakePhotoLoading;
   $("stocktake-qty").scrollIntoView({ block: "nearest" });
   $("stocktake-qty").focus({ preventScroll: true });
 }
+function selectUnidentifiedStocktake(enabled) {
+  stocktakeUnidentified = enabled;
+  stocktakeCode = "";
+  stocktakeCorrecting = false;
+  stocktakeInputVersion = stocktakeSession.version;
+  $("stocktake-no-code").setAttribute("aria-pressed", String(enabled));
+  $("stocktake-search-field").hidden = enabled;
+  $("stocktake-search").value = "";
+  $("stocktake-suggestions").replaceChildren();
+  $("stocktake-qty-label").textContent = "Quantidade desta contagem";
+  $("stocktake-photo-label").textContent = enabled ? "Foto do item (obrigatória)" : "Foto do item (opcional)";
+  $("stocktake-selected").textContent = enabled ? "O administrador vai identificar o código pela foto." : "";
+  $("stocktake-add").textContent = enabled ? "Salvar para identificação" : "Adicionar à contagem";
+  delete $("stocktake-add").dataset.conflict;
+  updateStocktakePhoto();
+}
+function clearStocktakePhoto() {
+  stocktakePhotoGeneration++;
+  stocktakePhotoLoading = false;
+  stocktakePhoto = "";
+}
+function updateStocktakePhoto(message = "") {
+  const preview = $("stocktake-photo-preview");
+  if (!preview) return;
+  preview.hidden = !stocktakePhoto;
+  if (stocktakePhoto) preview.src = "data:image/jpeg;base64," + stocktakePhoto;
+  else preview.removeAttribute("src");
+  $("stocktake-clear-photo").hidden = !stocktakePhoto;
+  $("stocktake-photo-feedback").textContent = message;
+  const submit = $("stocktake-add");
+  submit.disabled = stocktakePhotoLoading || (stocktakeUnidentified ? !stocktakePhoto : !stocktakeCode || submit.dataset.conflict === "1");
+}
+async function readStocktakePhoto(input) {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  clearStocktakePhoto();
+  if (file.size > 30 * 1024 * 1024) {
+    updateStocktakePhoto("A foto é grande demais. Tire outra foto ou escolha uma imagem menor.");
+    return;
+  }
+  const generation = ++stocktakePhotoGeneration;
+  stocktakePhotoLoading = true;
+  updateStocktakePhoto("Preparando foto…");
+  const url = URL.createObjectURL(file);
+  let feedback = "";
+  try {
+    const photo = new Image();
+    photo.src = url;
+    await photo.decode();
+    if (current !== "stocktake" || generation !== stocktakePhotoGeneration) return;
+    const scale = Math.min(1, 1440 / Math.max(photo.naturalWidth, photo.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(photo.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(photo.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(photo, 0, 0, canvas.width, canvas.height);
+    let jpeg = canvas.toDataURL("image/jpeg", 0.81).split(",")[1];
+    if (jpeg?.length > 560000) jpeg = canvas.toDataURL("image/jpeg", 0.62).split(",")[1];
+    if (!jpeg || jpeg.length > 560000) throw Error("Foto acima do limite.");
+    stocktakePhoto = jpeg;
+    feedback = "Foto pronta para enviar.";
+  } catch {
+    feedback = "Não foi possível preparar a foto. Tire outra ou selecione uma imagem JPEG ou PNG.";
+  } finally {
+    URL.revokeObjectURL(url);
+    if (generation === stocktakePhotoGeneration) {
+      stocktakePhotoLoading = false;
+      if (current === "stocktake") updateStocktakePhoto(feedback);
+    }
+  }
+}
 function submitStocktake(event) {
   event.preventDefault();
+  if (stocktakePhotoLoading || $("stocktake-add").disabled) return;
   const qty = asNum($("stocktake-qty").value);
-  if (!stocktakeCode || qty === null || qty < 0 || Number(qty.toFixed(6)) !== qty) {
-    $("stocktake-status").textContent = "Selecione o material e informe uma quantidade válida.";
+  if ((!stocktakeUnidentified && !stocktakeCode) || (stocktakeUnidentified && !stocktakePhoto) ||
+      qty === null || qty < 0 || Number(qty.toFixed(6)) !== qty) {
+    $("stocktake-status").textContent = "Informe a quantidade e selecione o material ou inclua a foto para identificação.";
     return;
   }
   void saveStocktake({
-    action: stocktakeCorrecting ? "correct" : "add", code: stocktakeCode, qty, note: $("stocktake-note").value,
+    action: stocktakeUnidentified ? "photo-pending" : stocktakeCorrecting ? "correct" : "add",
+    code: stocktakeCode, qty, note: $("stocktake-note").value,
+    ...(stocktakePhoto ? { photo: stocktakePhoto } : {}),
     version: stocktakeInputVersion, ...(stocktakeCorrecting ? { lineVersion: stocktakeLineVersion } : {}),
   });
 }
@@ -2262,6 +2375,13 @@ function removeStocktakeItem(code) {
   if (!entry || session.closed || stocktakeSaving || stocktakeLoading || stocktakePending) return;
   if (!confirm(`Remover ${entry.code} · ${entry.name} (${stocktakeQty(entry.qty)}) desta contagem? O total deste código será retirado para toda a equipe.`)) return;
   void saveStocktake({ action: "remove", code, version: session.version, lineVersion: entry.version ?? session.version });
+}
+function removeStocktakePhoto(photoId) {
+  const photo = pendingStocktakePhotos(stocktakeSession).find((item) => item.id === photoId);
+  if (!photo || stocktakeSession.closed || stocktakeSaving || stocktakeLoading || stocktakePending) return;
+  if (confirm(`Remover a contagem com foto de ${stocktakeQty(photo.qty)} un.?`)) {
+    void saveStocktake({ action: "remove-photo", photoId });
+  }
 }
 function setStocktakePending(value) {
   stocktakePending = value;
@@ -2284,19 +2404,22 @@ async function saveStocktake(change) {
   try {
     stocktakeSession = await stocktakeRequest("", operation);
     stocktakeCode = "";
+    stocktakeUnidentified = false;
+    clearStocktakePhoto();
     stocktakeFilter = "all";
     setStocktakePending(null);
     if (operation.action === "finish" && stocktakeSession.closed) {
       const { id, started, closed, entries } = stocktakeSession;
       if (!stocktakeHistory.some((row) => row.id === id)) stocktakeHistory.unshift({ id, started, closed, count: entries.length, status: stocktakeSession.review?.status });
     }
-    stocktakeMessage = operation.action === "remove" ? "Remoção registrada no inventário." :
+    stocktakeMessage = ["remove", "remove-photo"].includes(operation.action) ? "Remoção registrada no inventário." :
+      operation.action === "photo-pending" ? "Foto e quantidade salvas para identificação." :
       stocktakeSession.closed ? "Inventário finalizado e enviado para aprovação." :
         stocktakeSession.shared ? "Contagem salva para a equipe." : "Contagem salva na sua conta.";
   } catch (error) {
     if (error.status && error.status < 500) {
       setStocktakePending(null);
-      restoreInput = ["add", "correct"].includes(operation.action);
+      restoreInput = ["add", "correct", "photo-pending"].includes(operation.action);
     }
     stocktakeMessage = error.message || "Não foi possível confirmar a operação. Verifique a contagem pendente.";
     if (error.status === 409) {
@@ -2313,11 +2436,14 @@ async function saveStocktake(change) {
     if (current === "stocktake") {
       render();
       if (restoreInput && $("stocktake-form") &&
-          (operation.action === "add" || stocktakeSession.entries.some((entry) => entry.code === operation.code))) {
-        chooseStocktakeCode(operation.code, operation.action === "correct");
+          (operation.action !== "correct" || stocktakeSession.entries.some((entry) => entry.code === operation.code))) {
+        stocktakePhoto = operation.photo ?? "";
+        if (operation.action === "photo-pending") selectUnidentifiedStocktake(true);
+        else chooseStocktakeCode(operation.code, operation.action === "correct");
+        updateStocktakePhoto();
         $("stocktake-qty").value = operation.qty;
         $("stocktake-note").value = operation.note;
-      } else if (["add", "remove"].includes(operation.action) && !stocktakePending) {
+      } else if (["add", "remove", "photo-pending", "remove-photo"].includes(operation.action) && !stocktakePending) {
         $("stocktake-search")?.focus({ preventScroll: true });
       }
     }
@@ -2358,6 +2484,7 @@ async function exportStocktake() {
       ["Decisão", stocktakeReviewLabel(s.review)], ["Avaliado por", s.review?.decidedBy],
       ["Data da decisão", s.review?.decidedAt ? time(s.review.decidedAt) : null],
       ["Revisão do estoque na abertura", s.revision], ["Códigos contados", rows.length],
+      ["Contagens com foto aguardando identificação", pendingStocktakePhotos(s).length],
       ["Faltas", rows.filter((row) => row[8] === "Falta").length],
       ["Sobras", rows.filter((row) => row[8] === "Sobra").length],
       ["Conferidos", rows.filter((row) => row[8] === "Conferido").length],
@@ -2373,6 +2500,8 @@ async function exportStocktake() {
       rows: activity.map((event) => [time(event.at), event.who, {
         start: "Abertura", add: "Contagem adicionada", correct: "Correção do total", remove: "Item removido", finish: "Fechamento",
         legacy: "Contagem anterior", approved: "Aprovação", rejected: "Recusa",
+        "photo-pending": "Foto para identificação", "photo-linked": "Código identificado pela foto",
+        "remove-photo": "Contagem com foto removida", "photo-discarded": "Foto descartada da contagem",
       }[event.action], event.code, event.qty, event.total, event.note]),
     },
   ], "Cyara_Inventario_" + todayInSP() + "_" + s.id.slice(0, 8));
