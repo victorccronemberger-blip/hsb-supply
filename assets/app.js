@@ -2402,7 +2402,7 @@ async function commitImport() {
         count: plan.receipts.length,
         loaded: at,
       });
-    if (plan.receipts.length && !(await save(false, attentionReviewed))) {
+    if (plan.receipts.length && !(await save(attentionReviewed))) {
       toast("A gravação não foi confirmada. Atualize o estoque antes de tentar novamente.");
       return;
     }
@@ -2972,7 +2972,7 @@ function settingsView() {
       )
       .join(
         "",
-      )}</select><p>Saldo vazio não é zero. Não soma substitutos.</p></div><div><label class="settinglabel"><input name="confirmed" type="checkbox" ${s.confirmed ? "checked" : ""}> Confirmei a origem do Saldo e a interpretação do CD30</label><p>Ative somente após confirmar com o hospital. As sugestões ainda precisam de revisão.</p></div></div><br><button class="btn primary" type="submit">Salvar parâmetros</button></form></div><div class="two" style="margin-top:18px"><div class="panel"><h2>Backup integral</h2><p>As alterações confirmadas ficam no servidor. O JSON guarda uma cópia integral do estoque e do histórico. A restauração atualiza todos os aparelhos.</p><br><button class="btn primary" onclick="backup()">Exportar backup JSON</button> <button class="btn" onclick="$('restore').click()">Selecionar backup</button><section id="restore-preview" tabindex="-1" hidden></section></div><div class="panel"><h2>Exportação Excel</h2><p>Gere um workbook com Dashboard, Lista crítica, Validação, Inventário, Recebimentos e Auditoria. Os relatórios são retratos dos dados no momento da exportação.</p><br><button class="btn" onclick="exportAll()">Exportar relatório completo</button></div></div>`
+      )}</select><p>Saldo vazio não é zero. Não soma substitutos.</p></div><div><label class="settinglabel"><input name="confirmed" type="checkbox" ${s.confirmed ? "checked" : ""}> Confirmei a origem do Saldo e a interpretação do CD30</label><p>Ative somente após confirmar com o hospital. As sugestões ainda precisam de revisão.</p></div></div><br><button class="btn primary" type="submit">Salvar parâmetros</button></form></div><div class="two" style="margin-top:18px"><div class="panel"><h2>Cópia do estoque</h2><p>O JSON registra uma posição do estoque e o histórico de recebimentos. A recuperação de arquivos, rascunhos, acessos e inventários usa o banco completo.</p><br><button class="btn primary" onclick="backup()">Exportar backup JSON</button> <button class="btn" onclick="$('restore').click()">Selecionar backup</button><section id="restore-preview" tabindex="-1" hidden></section></div><div class="panel"><h2>Exportação Excel</h2><p>Gere um workbook com Dashboard, Lista crítica, Validação, Inventário, Recebimentos e Auditoria. Os relatórios são retratos dos dados no momento da exportação.</p><br><button class="btn" onclick="exportAll()">Exportar relatório completo</button></div></div>`
   );
 }
 async function applySettings(e) {
@@ -3170,28 +3170,38 @@ $("restore").onchange = async (e) => {
       <ul><li>${fmt(snapshot.items.length)} materiais cadastrados</li>
       <li>${fmt(snapshot.items.filter((item) => number(item.s)).length)} com saldo sistêmico informado</li>
       <li>${fmt(snapshot.receipts.length)} registros de recebimento</li></ul>
-      <p>A restauração substitui o estoque e o histórico em todos os aparelhos.</p>
+      <p>Restaurar esta cópia substitui o estoque e o histórico em todos os aparelhos. Uma operação com lançamentos, manobras ou inventários vinculados exige recuperação pelo banco completo.</p>
+      <p id="restore-status" role="status"></p>
       <div class="actions"><button class="btn" onclick="backup()">Baixar cópia do estado atual</button>
       <button class="btn" onclick="restoreCandidate=null;$('restore-preview').hidden=true">Cancelar</button>
-      <button class="btn primary" onclick="confirmRestore()">Restaurar esta cópia</button></div>`;
+      <button class="btn primary" onclick="confirmRestore(this)">Restaurar esta cópia</button></div>`;
     preview.hidden = false;
     preview.focus();
   } catch (error) {
     toast("Falha ao abrir o backup. " + error.message);
   }
 };
-async function confirmRestore() {
-  if (!restoreCandidate || dirty || failed || !hasAccess("backup.restore")) return;
-  const v = restoreCandidate;
-  restoreCandidate = null;
-  const previous = state;
+async function confirmRestore(button) {
+  if (!restoreCandidate || operationalSaving || dirty || failed || !hasAccess("backup.restore")) return;
+  const snapshot = structuredClone(restoreCandidate);
+  migratePhysical(snapshot);
+  const status = $("restore-status");
+  operationalSaving = true;
+  button.disabled = true;
+  status.textContent = "Verificando a restauração…";
   try {
+    await sendOperationalChange("/api/state", { revision, restore: snapshot });
+    restoreCandidate = null;
+    try {
+      await reloadOperationalState();
+    } catch {
+      location.reload();
+      return;
+    }
     pending = null;
     batchPending = null;
     loadSeq++;
     closeModal();
-    state = v;
-    migratePhysical(state);
     index();
     if (recoveryOnly) {
       storageOK = true;
@@ -3199,12 +3209,13 @@ async function confirmRestore() {
     }
     emailDraft = null;
     emailPriorities.clear();
-    let persisted = await save(true);
-    if (!persisted) state = previous;
-    navigate(persisted ? "dashboard" : "settings");
-    toast(persisted ? "Backup restaurado e salvo." : "O servidor não confirmou a restauração. Confira a sincronização.");
-  } catch (e) {
-    toast("Falha na restauração: " + e.message);
+    navigate("dashboard");
+    toast("Backup restaurado e salvo.");
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    operationalSaving = false;
+    button.disabled = false;
   }
 }
 const { crc32, zipStore, makeXlsx } = window.hsbExcel;
@@ -4427,7 +4438,7 @@ function deltaFrom(previous, next) {
     batches: next.batches.slice(previous.batches.length),
   };
 }
-function save(restore = false, attentionReviewed = []) {
+function save(attentionReviewed = []) {
   dirty = true;
   cacheRows = null;
   if (failed) return Promise.resolve(false);
@@ -4437,9 +4448,7 @@ function save(restore = false, attentionReviewed = []) {
   queued = queued.then(async () => {
     if (failed) return false;
     try {
-      const change = restore
-        ? { restore: snapshot }
-        : { delta: deltaFrom(lastConfirmed, snapshot), attentionReviewed };
+      const change = { delta: deltaFrom(lastConfirmed, snapshot), attentionReviewed };
       const response = await hsbFetch("/api/state", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
