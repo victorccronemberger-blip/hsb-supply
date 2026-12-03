@@ -48,6 +48,7 @@ const modules = {
   import: ["Espelho já conferido", FileSpreadsheet, "Importe uma planilha com as quantidades já preenchidas."],
   receipts: ["Histórico de recebimentos", ArrowDownToLine, "Consulte as manobras e as quantidades recebidas."],
   inventory: ["Cadastro de materiais", NotebookPen, "Consulte códigos, saldos e parâmetros de consumo."],
+  stocktake: ["Inventário físico", ClipboardCheck, "Registre a contagem e confira as divergências de estoque."],
   attention: ["Atenção", ListChecks, "Acompanhe os materiais que precisam de revisão nas próximas manobras."],
   batch: ["Atualizar materiais em lote", SlidersHorizontal, "Registre saldos finais de vários códigos de uma vez."],
   critical: ["Lista crítica", Package, "Veja os itens abaixo da meta de estoque."],
@@ -59,7 +60,7 @@ const modules = {
 };
 const moduleGroups = [
   ["Recebimento", ["conference", "import", "receipts"]],
-  ["Estoque", ["attention", "inventory", "batch", "critical", "validation"]],
+  ["Estoque", ["stocktake", "attention", "inventory", "batch", "critical", "validation"]],
   ["Relatórios", ["email", "reports", "audit"]],
   ["Sistema", ["settings"]],
 ];
@@ -724,7 +725,7 @@ export default function MiniApp() {
                       );
                   }}
                   onEntry={() => startPick("entry")}
-                  onCount={() => startPick("physical-count")}
+                  onCount={() => navigate("module/stocktake")}
                   onSearch={() => { setFilter("Todos"); setSearch(""); navigate("materials"); }}
                 />
               </>
