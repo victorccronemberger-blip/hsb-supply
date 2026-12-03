@@ -311,7 +311,7 @@ app.get("/health", (_, res) =>
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
     stocktakeReportVersion: 1,
-    connectedWorkflowVersion: 1,
+    connectedWorkflowVersion: 2,
   }),
 );
 app.use(

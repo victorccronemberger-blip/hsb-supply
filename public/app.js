@@ -4069,6 +4069,18 @@ function save(restore = false, attentionReviewed = []) {
       }
       const committed = await response.json();
       revision = committed.revision;
+      const newReceipts = change.delta?.receipts ?? [];
+      if (newReceipts.length && committed.updatedAt) {
+        const first = snapshot.receipts.length - newReceipts.length;
+        for (let index = first; index < snapshot.receipts.length; index++) {
+          const receipt = snapshot.receipts[index];
+          const local = state.receipts[index];
+          if (local && local.loaded === receipt.loaded && receiptIdentity(local) === receiptIdentity(receipt)) {
+            local.loaded = committed.updatedAt;
+          }
+          receipt.loaded = committed.updatedAt;
+        }
+      }
       if (window.parent !== window)
         window.parent.postMessage(
           { type: "cyara:state-saved", updatedAt: committed.updatedAt },
