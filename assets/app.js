@@ -2056,7 +2056,8 @@ async function loadStocktake(id) {
 }
 async function watchStocktake() {
   if (document.hidden || current !== "stocktake" || stocktakeLoading || stocktakeSaving ||
-      stocktakeWatching || stocktakePending || stocktakeExporting || stocktakeSession?.closed) return;
+      stocktakeWatching || stocktakePending || stocktakeExporting ||
+      (stocktakeSession?.closed && stocktakeSession.review?.status !== "pending")) return;
   const observed = stocktakeSession;
   const params = new URLSearchParams({
     known: observed ? observed.id + ":" + observed.version : "empty",
@@ -2076,7 +2077,8 @@ async function watchStocktake() {
     stocktakeHistory = fresh.history;
     stocktakePrivateDrafts = fresh.privateDrafts ?? [];
     if (!observed || !fresh.session || fresh.session.closed) {
-      stocktakeMessage = fresh.session?.closed ? "O inventário foi finalizado. O relatório está disponível." : "";
+      stocktakeMessage = fresh.session?.closed ? (fresh.session.review?.status === "pending" ?
+        "Inventário finalizado e enviado para aprovação." : "Decisão registrada pela administração.") : "";
       render();
     } else {
       $("stocktake-summary").innerHTML = stocktakeSummary();
@@ -2085,11 +2087,16 @@ async function watchStocktake() {
       if (finish) finish.disabled = !fresh.session.entries.length;
       const selection = $("stocktake-selected");
       const counted = fresh.session.entries.find((entry) => entry.code === stocktakeCode);
-      if (selection && stocktakeCorrecting && counted &&
-          ((counted.version ?? fresh.session.version) !== stocktakeLineVersion)) {
-        selection.textContent = "Outra pessoa alterou este total. Confira a nova contagem antes de corrigir.";
+      if (selection && stocktakeCorrecting && (!counted ||
+          (counted.version ?? fresh.session.version) !== stocktakeLineVersion)) {
+        selection.textContent = counted ? "Outra pessoa alterou este total. Selecione a linha novamente para corrigir." :
+          "Outra pessoa removeu este item. Selecione o material novamente para adicionar uma nova contagem.";
+        $("stocktake-add").disabled = true;
       } else if (selection && !stocktakeCorrecting && counted) {
         selection.textContent = counted.code + " · " + counted.name + " · Já contado: " + stocktakeQty(counted.qty);
+      } else if (selection && !stocktakeCorrecting && stocktakeCode && observed.entries.some((entry) => entry.code === stocktakeCode)) {
+        selection.textContent = "Outra pessoa removeu este item. Selecione o material novamente para adicionar uma nova contagem.";
+        $("stocktake-add").disabled = true;
       }
     }
   } catch {
@@ -2115,6 +2122,10 @@ function stocktakeChanged(entry) {
   return entry.systemAtClose !== undefined &&
     (entry.system !== entry.systemAtClose || entry.systemDay !== entry.systemDayAtClose);
 }
+function stocktakeReviewLabel(review) {
+  return ({ pending: "Aguardando aprovação administrativa", approved: "Aprovado · saldo físico atualizado",
+    rejected: "Recusado · saldo físico preservado" })[review?.status] ?? "Inventário concluído";
+}
 function stocktakeRows() {
   const entries = stocktakeSession?.entries ?? [];
   return [...entries].reverse().filter((entry) =>
@@ -2132,7 +2143,10 @@ function stocktakeList() {
       <div><dt>Diferença</dt><dd>${summary.delta > 0 ? "+" : ""}${stocktakeQty(summary.delta)}</dd></div></dl>
       <div><span class="stocktake-tag ${summary.tone}">${summary.state}</span><p>${summary.action}</p>
       ${stocktakeChanged(entry) ? "<small>Sistêmico mudou após a abertura.</small>" : ""}
-      ${canCorrect ? `<button type="button" class="btn" onclick="chooseStocktakeCode('${esc(entry.code)}',true)">Corrigir total</button>` : ""}</div></article>`;
+      ${canCorrect ? `<div class="stocktake-line-actions">
+        <button type="button" class="btn" onclick="chooseStocktakeCode('${esc(entry.code)}',true)">Corrigir total</button>
+        <button type="button" class="btn" onclick="removeStocktakeItem('${esc(entry.code)}')">Remover item</button>
+      </div>` : ""}</div></article>`;
   }).join("") || '<p class="stocktake-empty">Nenhum material neste filtro.</p>';
 }
 function stocktakeSummary() {
@@ -2151,7 +2165,7 @@ function stocktakeView() {
   const history = stocktakeHistory.length
     ? `<label>Inventários concluídos<select aria-label="Inventários concluídos" onchange="if(this.value)loadStocktake(this.value)">
       <option value="">Selecione um inventário</option>${stocktakeHistory.map((row) =>
-      `<option value="${esc(row.id)}" ${s?.closed && row.id === s.id ? "selected" : ""}>${time(row.closed)} · ${row.count} materiais</option>`).join("")}</select></label>`
+      `<option value="${esc(row.id)}" ${s?.closed && row.id === s.id ? "selected" : ""}>${time(row.closed)} · ${row.count} materiais${row.status ? " · " + stocktakeReviewLabel({ status: row.status }) : ""}</option>`).join("")}</select></label>`
     : "";
   const privateDrafts = stocktakePrivateDrafts.length
     ? `<label>Rascunhos individuais antigos<select aria-label="Rascunhos individuais antigos" onchange="if(this.value)loadStocktake(this.value)">
@@ -2170,7 +2184,9 @@ function stocktakeView() {
     <p><strong>${s.shared ? "Inventário compartilhado" : "Inventário individual anterior"}</strong> · Iniciado por ${esc(s.operator)}<br>Abertura ${time(s.started)} · Revisão de referência ${s.revision}
       ${s.closed ? " · Fechamento " + time(s.closed) : ""}</p>
     <div class="stocktake-summary" id="stocktake-summary">${stocktakeSummary()}</div>
-    ${s.closed ? `<p>O relatório compara a contagem com o saldo da abertura e inclui o saldo encontrado no fechamento.</p>
+    ${s.closed ? `<p><strong>${stocktakeReviewLabel(s.review)}</strong>${s.review?.decidedAt ? ` · ${esc(s.review.decidedBy)} · ${time(s.review.decidedAt)}` : ""}</p>
+      ${s.review?.reason ? `<p>${esc(s.review.reason)}</p>` : ""}
+      <p>O relatório compara a contagem com o saldo da abertura e inclui o saldo encontrado no fechamento.</p>
       <button type="button" class="btn primary" id="stocktake-export" onclick="exportStocktake()">Baixar relatório de divergências</button>`
       : writable ? `<form id="stocktake-form" onsubmit="submitStocktake(event)">
       <fieldset ${disabled ? "disabled" : ""}><legend>Registrar contagem</legend>
@@ -2207,6 +2223,7 @@ function chooseStocktakeCode(code, correct = false) {
   const item = map.get(code);
   if (!item || stocktakeSaving || stocktakePending || !$("stocktake-form")) return;
   const counted = stocktakeSession.entries.find((entry) => entry.code === code);
+  if (correct && !counted) return;
   stocktakeCode = code;
   stocktakeCorrecting = correct;
   stocktakeInputVersion = stocktakeSession.version;
@@ -2236,8 +2253,15 @@ function submitStocktake(event) {
   });
 }
 async function finishStocktake() {
-  if (!confirm("Finalizar esta contagem e liberar o relatório de divergências? Isso encerra o registro para todos os participantes.")) return;
+  if (!confirm("Finalizar esta contagem e enviar para aprovação administrativa? A equipe poderá abrir o relatório após o fechamento.")) return;
   await saveStocktake({ action: "finish" });
+}
+function removeStocktakeItem(code) {
+  const session = stocktakeSession;
+  const entry = session?.entries.find((item) => item.code === code);
+  if (!entry || session.closed || stocktakeSaving || stocktakeLoading || stocktakePending) return;
+  if (!confirm(`Remover ${entry.code} · ${entry.name} (${stocktakeQty(entry.qty)}) desta contagem? O total deste código será retirado para toda a equipe.`)) return;
+  void saveStocktake({ action: "remove", code, version: session.version, lineVersion: entry.version ?? session.version });
 }
 function setStocktakePending(value) {
   stocktakePending = value;
@@ -2264,10 +2288,11 @@ async function saveStocktake(change) {
     setStocktakePending(null);
     if (operation.action === "finish" && stocktakeSession.closed) {
       const { id, started, closed, entries } = stocktakeSession;
-      if (!stocktakeHistory.some((row) => row.id === id)) stocktakeHistory.unshift({ id, started, closed, count: entries.length });
+      if (!stocktakeHistory.some((row) => row.id === id)) stocktakeHistory.unshift({ id, started, closed, count: entries.length, status: stocktakeSession.review?.status });
     }
-    stocktakeMessage = stocktakeSession.closed ? "Inventário finalizado. O relatório está disponível." :
-      stocktakeSession.shared ? "Contagem salva para a equipe." : "Contagem salva na sua conta.";
+    stocktakeMessage = operation.action === "remove" ? "Remoção registrada no inventário." :
+      stocktakeSession.closed ? "Inventário finalizado e enviado para aprovação." :
+        stocktakeSession.shared ? "Contagem salva para a equipe." : "Contagem salva na sua conta.";
   } catch (error) {
     if (error.status && error.status < 500) {
       setStocktakePending(null);
@@ -2287,11 +2312,12 @@ async function saveStocktake(change) {
     stocktakeSaving = false;
     if (current === "stocktake") {
       render();
-      if (restoreInput && $("stocktake-form")) {
+      if (restoreInput && $("stocktake-form") &&
+          (operation.action === "add" || stocktakeSession.entries.some((entry) => entry.code === operation.code))) {
         chooseStocktakeCode(operation.code, operation.action === "correct");
         $("stocktake-qty").value = operation.qty;
         $("stocktake-note").value = operation.note;
-      } else if (operation.action === "add" && !stocktakePending) {
+      } else if (["add", "remove"].includes(operation.action) && !stocktakePending) {
         $("stocktake-search")?.focus({ preventScroll: true });
       }
     }
@@ -2329,6 +2355,8 @@ async function exportStocktake() {
     { ...layout, name: "Contagem completa", rows },
     { name: "Resumo", headers: ["Indicador", "Resultado"], widths: [44,93], rows: [
       ["Iniciado por", s.operator], ["Abertura", time(s.started)], ["Fechamento", time(s.closed)],
+      ["Decisão", stocktakeReviewLabel(s.review)], ["Avaliado por", s.review?.decidedBy],
+      ["Data da decisão", s.review?.decidedAt ? time(s.review.decidedAt) : null],
       ["Revisão do estoque na abertura", s.revision], ["Códigos contados", rows.length],
       ["Faltas", rows.filter((row) => row[8] === "Falta").length],
       ["Sobras", rows.filter((row) => row[8] === "Sobra").length],
@@ -2340,11 +2368,11 @@ async function exportStocktake() {
     ] },
     {
       name: "Registros da equipe",
-      headers: ["Data e hora", "Participante", "Operação", "Código", "Quantidade registrada", "Total após registro", "Observação"],
+      headers: ["Data e hora", "Participante", "Operação", "Código", "Quantidade da operação", "Total após registro", "Observação"],
       widths: [24,32,28,16,24,23,46],
       rows: activity.map((event) => [time(event.at), event.who, {
-        start: "Abertura", add: "Contagem adicionada", correct: "Correção do total", finish: "Fechamento",
-        legacy: "Contagem anterior",
+        start: "Abertura", add: "Contagem adicionada", correct: "Correção do total", remove: "Item removido", finish: "Fechamento",
+        legacy: "Contagem anterior", approved: "Aprovação", rejected: "Recusa",
       }[event.action], event.code, event.qty, event.total, event.note]),
     },
   ], "Cyara_Inventario_" + todayInSP() + "_" + s.id.slice(0, 8));
