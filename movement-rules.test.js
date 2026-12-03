@@ -21,15 +21,16 @@ function move(
     at,
   );
 }
-test("entradas acumulam 100 + 50 em ambos os saldos, com timestamp do servidor", () => {
+test("entradas acumulam 100 + 50 somente no físico, com timestamp do servidor", () => {
   const s = fresh(),
     x = s.items[0];
   x.s = 100;
+  x.sd = saoPauloDay();
   x.f = 100;
   move(s, "entry", 50);
-  assert.equal(x.s, 150);
+  assert.equal(x.s, 100);
   assert.equal(x.f, 150);
-  assert.equal(x.st, at);
+  assert.equal(x.st, seed.items[0].st);
   assert.equal(x.ft, at);
   assert.equal(s.audit.at(-1).at, at);
   assert.ok(validBackup(s));
@@ -50,6 +51,7 @@ test("contagem é absoluta, aceita zero e mantém barreira para espelhos antigos
   const s = fresh(),
     x = s.items[0];
   x.s = 100;
+  x.sd = saoPauloDay();
   x.f = 100;
   move(s, "physical-count", 0);
   assert.equal(x.f, 0);
@@ -57,7 +59,7 @@ test("contagem é absoluta, aceita zero e mantém barreira para espelhos antigos
   assert.equal(x.fCountDay, saoPauloDay());
   move(s, "entry", 50);
   assert.equal(x.f, 50);
-  assert.equal(x.s, 150);
+  assert.equal(x.s, 100);
   assert.equal(x.fCountDay, saoPauloDay());
   assert.ok(validBackup(s));
 });
@@ -78,7 +80,7 @@ test("recusa quantidade negativa, zero em movimento, retirada desconhecida e sal
   s.items[0].f = 5;
   assert.throws(() => move(s, "withdrawal", 6));
 });
-test("falha no segundo saldo não aplica o primeiro nem grava auditoria", () => {
+test("falha no saldo físico não altera o estoque nem grava auditoria", () => {
   const s = fresh(),
     x = s.items[0];
   x.s = 100;
@@ -89,7 +91,7 @@ test("falha no segundo saldo não aplica o primeiro nem grava auditoria", () => 
 });
 test("recusa datas anteriores, impossíveis e futuras", () => {
   const s = fresh();
-  s.items[0].sd = saoPauloDay();
+  s.items[0].fd = saoPauloDay();
   for (const day of ["2000-01-01", "2026-02-30", "2099-01-01"])
     assert.throws(() => move(s, "entry", 1, day));
 });

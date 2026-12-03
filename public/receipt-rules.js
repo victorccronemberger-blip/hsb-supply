@@ -7,6 +7,8 @@ export function receiptResetDay(audit) {
 }
 export const receiptIdentity = (r) =>
   r.day + "|" + r.code + "|" + (r.event || "principal");
+export const physicalCountDay = (item) =>
+  item?.fCountDay || (item?.fsource === "Manual" ? item.fd : null);
 export const receiptKey = (r) =>
   JSON.stringify([
     r.event || "principal",
@@ -83,8 +85,11 @@ export function planReceipts(items, history, incoming, at, { physicalOnly = fals
         const followsOpeningBalance = row.conference === true && !previous &&
           field === "s" && item[sourceField] === "Espelho" &&
           row.day === today && countDay === today;
+        const followsPhysicalCount = physicalOnly && field === "f" &&
+          row.conference === true && row.afterPhysicalCount === true &&
+          !previous && row.day === today && countDay === today;
         if (
-          (countDay && row.day <= countDay && !followsOpeningBalance) ||
+          (countDay && row.day <= countDay && !followsOpeningBalance && !followsPhysicalCount) ||
           (clearDay && row.day <= clearDay)
         ) {
           reasons.push(field + ": contagem/limpeza posterior");
@@ -128,6 +133,7 @@ export function planReceipts(items, history, incoming, at, { physicalOnly = fals
           recebido: row.confirmed,
           aplicado: receipt.credited,
           motivos: reasons,
+          aposContagemFisica: row.afterPhysicalCount === true,
           arquivo: row.file,
         }),
       });

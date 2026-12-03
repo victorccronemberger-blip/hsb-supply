@@ -263,7 +263,7 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
-const { receiptIdentity, receiptKey, planReceipts, receiptResetDay } = window.hsbReceiptRules;
+const { receiptIdentity, receiptKey, planReceipts, receiptResetDay, physicalCountDay } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
   let active = new Map();
@@ -561,6 +561,7 @@ function navigate(v) {
   filter = "all";
   page = 1;
   render();
+  if (v === "conference") void loadConferenceDrafts();
   window.scrollTo(0, 0);
 }
 function render() {
@@ -597,6 +598,8 @@ function render() {
                   : settingsView();
   if (current === "import") bindDrop();
   if (current === "email") emailBind();
+  if (current === "conference") renderConferenceDraftOptions();
+  if (stockPdfSelection && $("stock-pdf-confirm")) displayStockPdfPreview(stockPdfSelection);
   applyAccessControls();
 }
 function hasAccess(permission) {
@@ -988,10 +991,24 @@ const conferenceKey =
   "cyara:conference:v2:" + String(window.hsbBoot.account?.user?.id || "bootstrap");
 try {
   const saved = JSON.parse(sessionStorage.getItem(conferenceKey) || "null");
-  if (saved && Array.isArray(saved.recs) && saved.recs.length <= 10000)
+  if (saved && Array.isArray(saved.recs) && saved.recs.length <= 10000) {
+    saved.cloudDirty ??= !saved.cloudVersion;
     conferenceDraft = saved;
+  }
 } catch {}
-function conferenceStore() {
+let conferenceDrafts = [], conferenceDraftTimer, conferenceCloudMessage = "";
+let conferenceDraftQueue = Promise.resolve();
+const conferenceEvent = (draft) => draft.recs[0]?.event || "principal";
+const draftWasRegistered = (day, event) => state.receipts.some((row) =>
+  row.conference && row.day === day && (row.event || "principal") === event);
+function conferenceStore(sync = true) {
+  const draft = conferenceDraft;
+  if (sync && draft && !conferenceBlockReason(draft)) {
+    clearTimeout(conferenceDraftTimer);
+    draft.cloudDirty = true;
+    conferenceDraftTimer = setTimeout(() => persistConferenceDraft(draft), 450);
+    setConferenceCloudMessage("Salvando rascunho na sua conta…");
+  }
   try {
     if (conferenceDraft)
       sessionStorage.setItem(conferenceKey, JSON.stringify(conferenceDraft));
@@ -999,6 +1016,129 @@ function conferenceStore() {
   } catch {
     toast("Não foi possível guardar o rascunho neste aparelho.");
   }
+}
+function setConferenceCloudMessage(message) {
+  conferenceCloudMessage = message;
+  if ($("conference-cloud-status")) $("conference-cloud-status").textContent = message;
+}
+function renderConferenceDraftOptions() {
+  const options = $("conference-saved-drafts");
+  if (!options) return;
+  const selected = options.value;
+  const drafts = conferenceDrafts.filter((row) => !draftWasRegistered(row.day, row.event));
+  options.replaceChildren(new Option("Selecione para retomar", ""), ...drafts.map((row) =>
+    new Option(`${br(row.day)} · ${row.event} · ${row.done}/${row.total} · ${row.file}`, row.day + "|" + row.event)));
+  options.value = drafts.some((row) => row.day + "|" + row.event === selected) ? selected : "";
+  $("conference-draft-picker").hidden = !drafts.length;
+}
+async function conferenceDraftApi(params, body) {
+  const response = await hsbFetch("/api/conference-drafts" + (params ? "?" + new URLSearchParams(params) : ""), body ? {
+    method: "POST", headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+    body: JSON.stringify(body),
+  } : {});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(result.message || "Rascunhos indisponíveis. Tente novamente.");
+  return result;
+}
+async function loadConferenceDrafts() {
+  try {
+    ({ drafts: conferenceDrafts } = await conferenceDraftApi());
+    renderConferenceDraftOptions();
+    if (conferenceDraft?.cloudDirty) void persistConferenceDraft();
+  } catch {
+    if (!conferenceDraft) setConferenceCloudMessage("Rascunhos da conta indisponíveis. Recarregue para tentar novamente.");
+  }
+}
+function persistConferenceDraft(draft = conferenceDraft) {
+  clearTimeout(conferenceDraftTimer);
+  conferenceDraftQueue = conferenceDraftQueue.then(async () => {
+    if (!draft || !draft.cloudDirty || conferenceBlockReason(draft)) return true;
+    const { date, file, recs } = draft;
+    const event = conferenceEvent(draft);
+    draft.cloudDirty = false;
+    try {
+      const saved = await conferenceDraftApi(null, {
+        day: date, event, version: draft.cloudVersion || 0, draft: { date, file, recs },
+      });
+      draft.cloudVersion = saved.version;
+      const row = { day: date, event, file, version: saved.version, updatedAt: saved.updatedAt,
+        done: recs.filter((entry) => entry.confirmed !== null).length, total: recs.length };
+      conferenceDrafts = [row, ...conferenceDrafts.filter((entry) => entry.day !== date || entry.event !== event)];
+      if (draft === conferenceDraft) {
+        conferenceStore(false);
+        if (!draft.cloudDirty) setConferenceCloudMessage("Rascunho salvo na sua conta.");
+      }
+      renderConferenceDraftOptions();
+      return true;
+    } catch (error) {
+      draft.cloudDirty = true;
+      if (draft === conferenceDraft) {
+        conferenceStore(false);
+        setConferenceCloudMessage(error.message + " Seu progresso continua nesta aba.");
+      }
+      return false;
+    }
+  });
+  return conferenceDraftQueue;
+}
+async function resumeConferenceDraft() {
+  const selected = $("conference-saved-drafts").value;
+  if (!selected || conferenceLoading || conferenceSaving) return;
+  const [day, event] = selected.split("|");
+  if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
+    const same = conferenceDraft.date === day && conferenceEvent(conferenceDraft) === event;
+    const saved = await persistConferenceDraft();
+    if (!saved && (!same || !confirm("A versão deste aparelho tem alterações pendentes. Abrir a versão da conta e descartar as alterações desta aba?"))) return;
+  }
+  try {
+    const result = await conferenceDraftApi({ day, event });
+    conferenceDraft = { ...result.draft, cloudVersion: result.version };
+    receiptEvent = event;
+    conferenceFilter = conferenceStatusFilter = "todos";
+    conferenceQuery = "";
+    conferenceStatus = "Checklist recuperada. Continue a conferência.";
+    setConferenceCloudMessage("Rascunho salvo na sua conta.");
+    conferenceStore(false);
+    render();
+  } catch (error) {
+    setConferenceCloudMessage(error.message);
+  }
+}
+async function removeConferenceDraft() {
+  const selected = $("conference-saved-drafts").value;
+  if (!selected || conferenceLoading || conferenceSaving) return;
+  const [day, event] = selected.split("|");
+  if (!confirm(`Excluir a checklist da manobra ${event} de ${br(day)}? Os recebimentos já lançados ficam no histórico.`)) return;
+  const isOpen = conferenceDraft?.date === day && conferenceEvent(conferenceDraft) === event;
+  if (isOpen) clearTimeout(conferenceDraftTimer);
+  await conferenceDraftQueue;
+  const draft = conferenceDrafts.find((row) => row.day === day && row.event === event);
+  if (!draft) return;
+  try {
+    await conferenceDraftApi(null, { day, event, version: draft.version, draft: null });
+    conferenceDrafts = conferenceDrafts.filter((row) => row !== draft);
+    if (isOpen && conferenceDraft?.date === day && conferenceEvent(conferenceDraft) === event) {
+      conferenceDraft = null;
+      conferenceStore(false);
+      render();
+    }
+    renderConferenceDraftOptions();
+    setConferenceCloudMessage("Rascunho excluído.");
+  } catch (error) {
+    setConferenceCloudMessage(error.message);
+    void loadConferenceDrafts();
+  }
+}
+function suggestConferenceEvent() {
+  const date = conferenceDraft?.date || day();
+  const used = new Set([...activeReceipts(), ...conferenceDrafts]
+    .filter((row) => row.day === date).map((row) => row.event || "principal"));
+  if (conferenceDraft) used.add(conferenceEvent(conferenceDraft));
+  let n = 2;
+  while (used.has("manobra-" + n)) n++;
+  receiptEvent = "manobra-" + n;
+  $("receipt-event").value = receiptEvent;
+  conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
 function conferenceCategory(r) {
   const segment = norm(r.segment).trim();
@@ -1043,7 +1183,8 @@ function conferenceBlockReason(draft) {
   const old = receiptBeforeReset(draft.date);
   if (old) return old;
   const registered = new Set(activeReceipts().map(receiptIdentity));
-  if (draft.recs.some((row) => registered.has(receiptIdentity(row))))
+  if (draftWasRegistered(draft.date, conferenceEvent(draft)) ||
+      draft.recs.some((row) => registered.has(receiptIdentity(row))))
     return "Já existe recebimento para um item desta data e manobra. Se for outra entrega, escolha outro identificador em Segunda manobra do mesmo dia e importe de novo.";
   return "";
 }
@@ -1112,17 +1253,21 @@ function conferenceUpdateProgress(code) {
 }
 async function conferenceLoad(input) {
   const file = input.files[0];
-  if (!file || conferenceLoading) return;
-  if (conferenceDraft && !confirm("Substituir a checklist em andamento?")) {
-    input.value = "";
-    return;
-  }
+  if (!file || conferenceLoading || conferenceSaving) return;
   conferenceLoading = true;
   conferenceMessage("Lendo a planilha…");
   try {
     const event = $("receipt-event").value.trim() || "principal";
     const data = await readManobra(file, event, true);
     if (current !== "conference") return;
+    if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
+      if (conferenceDraft.date === data.date && conferenceEvent(conferenceDraft) === event)
+        throw Error("Já existe uma checklist aberta com este identificador. Retome-a ou use outro identificador para outra entrega.");
+      if (!confirm("Guardar a checklist atual na sua conta e abrir este espelho?")) return;
+      if (!(await persistConferenceDraft())) throw Error("O rascunho atual precisa ser salvo antes de trocar de espelho.");
+    }
+    if (!conferenceBlockReason(data) && conferenceDrafts.some((row) => row.day === data.date && row.event === event))
+      throw Error("Há um rascunho para esta manobra. Retome-o abaixo ou escolha outro identificador.");
     data.recs = data.recs.map((r) => ({ ...r, confirmed: null, conference: true }));
     conferenceDraft = data;
     conferenceStore();
@@ -1168,7 +1313,7 @@ async function conferenceFinish() {
   const priorManual = state.audit.filter(
     (a) =>
       a.action === "Entrada manual" &&
-      recs.some((r) => r.code === a.code && (receiptAuditDay(a) === r.day)),
+      recs.some((r) => r.confirmed > 0 && r.code === a.code && receiptAuditDay(a) === r.day),
   );
   if (priorManual.length) {
     toast(
@@ -1182,10 +1327,16 @@ async function conferenceFinish() {
     )
   )
     return;
+  const afterCount = new Set(recs.filter((row) => row.confirmed > 0 &&
+    row.day === day() && physicalCountDay(map.get(row.code)) === row.day).map((row) => row.code));
+  if (afterCount.size && !confirm(
+    `${afterCount.size} itens tiveram contagem física hoje (${[...afterCount].slice(0, 5).join(", ")}). Confirme somente se todos esses itens chegaram depois da contagem e ainda não estão no saldo físico.`,
+  )) return;
   try {
     const at = stamp(),
       p = conferenceDraft,
-      plan = planReceipts(state.items, state.receipts, recs, at, { physicalOnly: true });
+      incoming = recs.map((row) => afterCount.has(row.code) ? { ...row, afterPhysicalCount: true } : row),
+      plan = planReceipts(state.items, state.receipts, incoming, at, { physicalOnly: true });
     // Never report a received quantity as applied to the physical balance when a
     // newer count or an unknown code prevents the receipt rule doing so.
     const blocked = plan.receipts.filter(
@@ -1219,6 +1370,7 @@ async function conferenceFinish() {
     if (saved) {
       conferenceDraft = null;
       conferenceStore();
+      setConferenceCloudMessage("");
       conferenceMessage("Conferência salva. Relatório NS e lista crítica disponíveis abaixo.");
       render();
       toast("Conferência salva e confirmada pelo servidor.");
@@ -1259,13 +1411,23 @@ function conferenceReport() {
   const partial = report.recs.filter((row) =>
     row.confirmed > 0 && number(row.requested) && row.confirmed < row.requested).length;
   const critical = getRows().filter((row) => row.critical).length;
+  const basis = { system: "saldo sistêmico", physical: "saldo físico conferido",
+    recent: "saldo mais recente disponível por material" }[state.settings.base];
   return `<section class="panel conference-report"><h2>Resultado da última conferência</h2>
-    <p>${esc(report.file)} · ${br(report.date)}</p>
+    <p>${esc(report.file)} · ${br(report.date)} · ${esc(report.event)}</p>
     <div class="conference-summary"><span><strong>${total}</strong> itens conferidos</span>
     <span><strong>${total - missing - partial}</strong> recebidos sem falta registrada</span>
     <span><strong>${partial}</strong> parciais</span><span><strong>${missing}</strong> faltaram</span>
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
-    <div class="actions"><button class="btn primary" onclick="openConferenceNS()">Abrir relatório NS e lista crítica</button></div></section>`;
+    <p>Base da lista crítica: ${basis}.</p>
+    <div class="actions"><button class="btn primary" onclick="openConferenceNS()">Revisar relatório NS</button>
+    <button class="btn" onclick="openConferenceNS();emailCopy('body')">Copiar NS</button>
+    <button class="btn" onclick="openConferenceNS();emailDownload()">Baixar NS</button>
+    <button class="btn" onclick="openConferenceCritical()">Ver lista crítica</button></div></section>`;
+}
+function openConferenceCritical() {
+  if (window.parent !== window) window.parent.location.hash = "module/critical";
+  else navigate("critical");
 }
 function openConferenceNS(index = 0) {
   const report = savedConferences()[index];
@@ -1333,10 +1495,17 @@ function conferenceView() {
     </div>
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
-    <details><summary>Segunda manobra do mesmo dia</summary>
+    <details><summary>Outra manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
+      <button type="button" class="btn" onclick="suggestConferenceEvent()">Sugerir próximo identificador</button>
     </details>
+    <div id="conference-draft-picker" hidden><label>Rascunhos da sua conta
+      <select id="conference-saved-drafts"></select></label>
+      <div class="actions"><button type="button" class="btn" onclick="resumeConferenceDraft()">Retomar checklist</button>
+      <button type="button" class="btn" onclick="removeConferenceDraft()">Excluir rascunho</button></div></div>
+    <p id="conference-cloud-status" role="status">${esc(conferenceCloudMessage)}</p>
+    ${conferenceDraft && !archiveNotice ? '<button type="button" class="btn" onclick="persistConferenceDraft()">Salvar rascunho agora</button>' : ""}
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
     ${conferenceDraft && !archiveNotice ? "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
@@ -2226,17 +2395,48 @@ function substituteSheet(rows) {
     ),
   };
 }
-let stockPdfSelection = null;
+let stockPdfSelection = null, stockPdfBusy = false;
+function displayStockPdfPreview(result) {
+  const output = $("stock-pdf-status");
+  const confirmButton = $("stock-pdf-confirm");
+  const details = $("stock-pdf-codes");
+  output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF. ${result.changed} terão novo valor, ${result.cleared} ficarão sem referência e ${result.newCodes} códigos serão incluídos.` +
+    (result.officialCatalogRestored ? ` O cadastro SLO recuperará também ${result.officialCatalogRestored} códigos sem saldo no PDF.` : "") +
+    (result.already ? " Este exato PDF já foi gravado." :
+      result.date !== day() ? " Para gravar, selecione o PDF de hoje." :
+      result.replacement ? (result.canReplace ? " Correção de hoje: a versão anterior ficará no backup." :
+        " Sua conta precisa da permissão de restaurar backups para corrigir a importação.") : "") +
+    (result.incomplete.length ? " Há códigos sem descrição. Corrija o relatório antes de gravar." : "");
+  details.replaceChildren(...result.unknown.map(({ code, name }) => {
+    const item = document.createElement("li");
+    item.textContent = code + (name ? " · " + name : " · Sem descrição no PDF");
+    return item;
+  }));
+  details.hidden = !result.newCodes;
+  confirmButton.hidden = stockPdfBusy || result.already || result.date !== day() ||
+    (result.replacement && !result.canReplace) || result.incomplete.length > 0;
+  confirmButton.textContent = result.replacement ? "Confirmar correção" : "Confirmar saldo sistêmico";
+}
 async function checkStockPdf(file, apply = false) {
   const output = $("stock-pdf-status");
-  if (!file || !output) return;
+  if (!file || !output || stockPdfBusy) return;
+  if (apply && (!stockPdfSelection || !confirm(
+    (stockPdfSelection.replacement ? "Substituir a posição sistêmica de hoje? " : "Registrar a posição sistêmica de hoje? ") +
+    (stockPdfSelection.newCodes ? `O cadastro receberá ${stockPdfSelection.newCodes} novos códigos. ` : "") +
+    "O físico dos itens existentes será preservado.",
+  ))) return;
+  stockPdfBusy = true;
   if (!apply) stockPdfSelection = null;
   const confirmButton = $("stock-pdf-confirm");
   confirmButton.hidden = true;
+  $("stock-pdf-retry").hidden = true;
+  $("stock-pdf-codes").hidden = true;
   output.textContent = apply ? "Gravando o saldo sistêmico…" : "Conferindo todas as páginas…";
   try {
     const params = apply ? new URLSearchParams({
       apply: "1", revision: stockPdfSelection.revision, digest: stockPdfSelection.digest,
+      ...(stockPdfSelection.replacement ? { replace: "1" } : {}),
+      ...(stockPdfSelection.newCodes ? { addCodes: "1" } : {}),
     }) : "";
     const response = await hsbFetch("/api/stock-pdf" + (params ? "?" + params : ""), {
       method: "POST", headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file,
@@ -2251,11 +2451,18 @@ async function checkStockPdf(file, apply = false) {
       return;
     }
     stockPdfSelection = { ...result, file };
-    output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF · ${result.cleared} saldos anteriores ficarão sem referência por não constarem no PDF.` +
-      (result.already ? " O PDF deste dia já foi gravado." : result.date !== day() ? " Somente o PDF de hoje pode ser gravado." : "");
-    confirmButton.hidden = result.already || result.date !== day();
+    stockPdfBusy = false;
+    if ($("stock-pdf-confirm")) displayStockPdfPreview(stockPdfSelection);
   } catch (error) {
-    output.textContent = error.message;
+    stockPdfSelection = null;
+    if ($("stock-pdf-status")) $("stock-pdf-status").textContent = error.message;
+    const retry = $("stock-pdf-retry");
+    if (retry) {
+      retry.hidden = false;
+      retry.onclick = () => checkStockPdf(file);
+    }
+  } finally {
+    stockPdfBusy = false;
   }
 }
 function stockPdfPanel(compact = false) {
@@ -2268,6 +2475,8 @@ function stockPdfPanel(compact = false) {
       <input id="stock-pdf-file" aria-label="Importar PDF do saldo sistêmico" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
     </label>
     <p id="stock-pdf-status" role="status">${esc(message)}</p>
+    <ul id="stock-pdf-codes" hidden></ul>
+    <button type="button" id="stock-pdf-retry" class="btn" hidden>Revisar o mesmo PDF</button>
     <button type="button" id="stock-pdf-confirm" class="btn primary" hidden onclick="checkStockPdf(stockPdfSelection?.file,true)">Confirmar saldo sistêmico</button></section>`;
 }
 function reportsView(rows) {
@@ -2996,6 +3205,8 @@ async function init() {
   const params = new URLSearchParams(location.search);
   const requested = params.get("view");
   if (requested) navigate(requested);
+  if (requested === "email" && params.get("latest") === "1" && latestConference())
+    openConferenceNS();
   if (params.get("embed") === "1" && window.parent !== window) {
     document.body.classList.add("mini-embedded");
     const link = document.createElement("link");

@@ -7,6 +7,7 @@ const seed = JSON.parse(
 const sloCatalog = JSON.parse(
   readFileSync(new URL("./private/slo-catalog.json", import.meta.url)),
 );
+export const officialSloCatalog = sloCatalog;
 const number = Number.isFinite;
 const zoned = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Sao_Paulo",
@@ -34,7 +35,7 @@ function validDay(d) {
     d <= day()
   );
 }
-export function validBackup(v) {
+export function validBackup(v, pdfCatalog = []) {
   try {
     const q = (n) =>
         n === null || (number(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER),
@@ -54,14 +55,14 @@ export function validBackup(v) {
         "hist",
         "factor",
       ],
-      orig = new Map([...seed.items, ...sloCatalog].map((x) => [x.code, x])),
+      orig = new Map([...pdfCatalog, ...seed.items, ...sloCatalog].map((x) => [x.code, x])),
       codes = new Set((Array.isArray(v?.items) ? v.items : []).map((x) => x.code));
     return (
       v?.version === 1 &&
       Array.isArray(v.items) &&
-      (v.items.length === seed.items.length || v.items.length === orig.size) &&
       codes.size === v.items.length &&
       seed.items.every((x) => codes.has(x.code)) &&
+      (sloCatalog.every((x) => codes.has(x.code)) || sloCatalog.every((x) => !codes.has(x.code))) &&
       v.items.every((x) => {
         let a = orig.get(x.code);
         return (
@@ -105,6 +106,8 @@ export function validBackup(v) {
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
           ts(r.loaded) &&
           (r.conference === undefined || r.conference === true) &&
+          (r.afterPhysicalCount === undefined ||
+            (r.afterPhysicalCount === true && r.conference === true)) &&
           (r.event === undefined ||
             (typeof r.event === "string" &&
               /^[A-Za-z0-9_-]{1,40}$/.test(r.event))) &&

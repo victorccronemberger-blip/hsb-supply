@@ -80,9 +80,9 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     const latest = await fetch(url + "/api/state", { headers: headers() });
     const state = await latest.json();
     const x = state.items[0];
-    assert.equal(x.s, (item.s ?? 0) + 50);
+    assert.equal(x.s, item.s);
     assert.equal(x.f, (item.f ?? 0) + 50);
-    assert.equal(x.st, confirmation.updatedAt);
+    assert.equal(x.st, item.st);
     assert.equal(x.ft, confirmation.updatedAt);
     assert.equal(Number(latest.headers.get("x-hsb-revision")), rev + 1);
     assert.equal((await post({ ...operation, amount: 51 })).status, 409);
@@ -101,6 +101,43 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
       ).status,
       422,
     );
+    const count = await post({
+      ...operation, id: crypto.randomUUID(), revision: rev + 1,
+      mode: "physical-count", amount: 100,
+    });
+    assert.equal(count.status, 200);
+    const row = {
+      day: operation.day, code: item.code, name: item.name, segment: "", location: "",
+      unit: "", ofr: "", index: "", file: "Conferência.xlsx", saldo: null,
+      requested: 50, confirmed: 50, conference: true, loaded: null,
+    };
+    const jsonPost = (path, body) => fetch(url + path, {
+      method: "POST", headers: headers(), body: JSON.stringify(body),
+    });
+    const draft = {
+      day: row.day, event: "principal", version: 0,
+      draft: { date: row.day, file: row.file, recs: [row] },
+    };
+    assert.equal((await jsonPost("/api/conference-drafts", draft)).status, 200);
+    assert.equal((await jsonPost("/api/conference-drafts", draft)).status, 200);
+    assert.equal((await jsonPost("/api/conference-drafts", {
+      ...draft, draft: { ...draft.draft, recs: [{ ...row, confirmed: 49 }] },
+    })).status, 409);
+    const payload = (receipt) => ({
+      revision: rev + 2, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
+    });
+    assert.equal((await jsonPost("/api/state", payload(row))).status, 422);
+    const check = await jsonPost("/api/state", payload({ ...row, afterPhysicalCount: true }));
+    assert.equal(check.status, 200);
+    const finished = await fetch(url + "/api/state", { headers: headers() });
+    const finishedState = await finished.json();
+    assert.equal(finishedState.items[0].f, 150);
+    assert.equal(finishedState.items[0].s, item.s);
+    assert.equal(finishedState.items[0].ft, finished.headers.get("x-hsb-updated-at"));
+    assert.equal(finishedState.receipts.at(-1).loaded, finishedState.items[0].ft);
+    const drafts = await fetch(url + "/api/conference-drafts", { headers: headers() });
+    assert.deepEqual(await drafts.json(), { drafts: [] });
+    assert.equal((await jsonPost("/api/conference-drafts", draft)).status, 409);
   } finally {
     await stop();
     rmSync(data, { recursive: true, force: true });

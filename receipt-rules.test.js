@@ -78,6 +78,20 @@ test("zero registra evento e confirmação ausente rejeita", () => {
   assert.equal(state.items[0].st, undefined);
   assert.throws(() => apply(state, [receipt(null, "2026-11-27")]));
 });
+test("conferência do dia somente soma ao físico após confirmação da ordem", () => {
+  const date = "2026-11-28";
+  const stamp = date + "T15:00:00Z";
+  const material = { ...item(), f: 100, fd: date, fsource: "Manual" };
+  const arrival = { ...receipt(50, date), conference: true };
+  const plan = (row) => planReceipts([material], [], [row], stamp, { physicalOnly: true });
+  assert.equal(plan(arrival).receipts[0].credited.f, null);
+  const result = plan({ ...arrival, afterPhysicalCount: true });
+  assert.equal(result.changed.get(material.code).f, 150);
+  assert.equal(result.changed.get(material.code).s, material.s);
+  assert.equal(result.changed.get(material.code).ft, stamp);
+  assert.equal(plan({ ...arrival, day: "2026-11-27", afterPhysicalCount: true }).receipts[0].credited.f, null);
+  assert.equal(plan({ ...arrival, confirmed: 0 }).changed.get(material.code).f, 100);
+});
 test("falha na segunda linha deixa o lote inteiro intacto", () => {
   const state = {
     items: [item(), { ...item(), code: "32", s: Number.MAX_SAFE_INTEGER }],

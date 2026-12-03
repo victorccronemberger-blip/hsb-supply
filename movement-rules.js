@@ -37,11 +37,7 @@ export function applyMovement(state, operation, at) {
   if (!item) throw Error("Código ausente no cadastro oficial.");
   const before = { ...item };
   const affected =
-    mode === "entry"
-      ? ["s", "f"]
-      : ["physical-count", "withdrawal"].includes(mode)
-        ? ["f"]
-        : ["s"];
+    ["entry", "physical-count", "withdrawal"].includes(mode) ? ["f"] : ["s"];
   const next = { ...item };
   for (const field of affected) {
     const date = field === "s" ? "sd" : "fd",

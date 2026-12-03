@@ -12,6 +12,7 @@ export async function readStockPdf(bytes) {
     const pdf = await task.promise;
     if (!pdf.numPages || pdf.numPages > 500) throw Error("PDF fora do limite de 500 páginas.");
     const balances = new Map();
+    const descriptions = new Map();
     let date;
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -33,21 +34,32 @@ export async function readStockPdf(bytes) {
       const day = `${stamp[3]}-${stamp[2]}-${stamp[1]}`;
       if (date && day !== date) fail("data diferente das demais páginas.");
       date = day;
-      const codes = cells.filter((x) => x.line >= 106 && x.line < 526 && Math.abs(x.end - 64) < 1 && /^\d{1,8}$/.test(x.text));
+      const codes = cells.filter((x) => x.line >= 106 && x.line < 526 && Math.abs(x.end - 64) < 1 && /^\d{1,8}$/.test(x.text))
+        .sort((a, b) => a.line - b.line);
+      const descriptionsColumn = cells.filter((x) => Math.abs(x.col - 69) < 0.5);
       const amounts = cells.filter((x) => x.line >= 106 && x.line < 526 && Math.abs(x.end - 373) < 1 && qty.test(x.text));
       const available = cells.filter((x) => x.line >= 106 && x.line < 526 && Math.abs(x.end - 418) < 1 && qty.test(x.text));
       if (!codes.length || codes.length !== amounts.length || codes.length !== available.length) fail("quantidade de códigos e saldos não coincide.");
-      for (const code of codes) {
+      for (const [index, code] of codes.entries()) {
         const matching = amounts.filter((value) => Math.abs(value.line - code.line) < 1);
         const availableCount = available.filter((value) => Math.abs(value.line - code.line) < 1).length;
         if (matching.length !== 1 || availableCount !== 1 || balances.has(code.text)) fail(`saldo ausente, ambíguo ou código repetido: ${code.text}.`);
         const amount = Number(matching[0].text.replaceAll(".", "").replace(",", "."));
         if (!Number.isFinite(amount) || amount > Number.MAX_SAFE_INTEGER) fail(`saldo inválido no código ${code.text}.`);
         balances.set(code.text, amount);
+        const end = codes[index + 1]?.line ?? Math.min(code.line + 36, 526);
+        const name = descriptionsColumn
+          .filter((cell) => cell.line >= code.line - 1 && cell.line < end - 1)
+          .sort((a, b) => a.line - b.line)
+          .map((cell) => cell.text)
+          .join(" ");
+        const unit = cells.find((cell) => Math.abs(cell.col - 427) < 0.5 &&
+          Math.abs(cell.line - code.line) < 1)?.text ?? "";
+        if (name) descriptions.set(code.text, { name, unit });
       }
       page.cleanup();
     }
-    return { date, pages: pdf.numPages, balances };
+    return { date, pages: pdf.numPages, balances, descriptions };
   } finally {
     await task.destroy();
   }

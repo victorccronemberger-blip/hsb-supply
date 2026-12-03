@@ -5,7 +5,7 @@ import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { validBackup } from "./validate.js";
+import { officialSloCatalog, validBackup } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptResetDay } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
@@ -29,6 +29,13 @@ db.exec(
 db.exec(
   "CREATE TABLE IF NOT EXISTS movement_requests (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)",
 );
+db.exec(`
+CREATE TABLE IF NOT EXISTS pdf_catalog (code TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conference_drafts (
+  owner TEXT NOT NULL, day TEXT NOT NULL, event TEXT NOT NULL, version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (owner, day, event)
+);`);
+const pdfCatalog = () => db.prepare("SELECT body FROM pdf_catalog").all().map((row) => JSON.parse(row.body));
 const initial = readFileSync(join(root, "private/initial.json"), "utf8");
 db.exec("BEGIN IMMEDIATE");
 try {
@@ -71,17 +78,19 @@ const fields = new Set([
   "fCountDay",
 ]);
 const appendKeys = ["receipts", "audit", "batches"];
-function applyChanges(state, delta, actor) {
+function applyChanges(state, delta, actor, at) {
   if (!delta || !Array.isArray(delta.items) || !Array.isArray(delta.receipts))
     throw Error("Lançamento incompleto.");
-  const at = new Date().toISOString();
   const byCode = new Map(state.items.map((item) => [item.code, item]));
   const resetDay = receiptResetDay(state.audit);
   if (resetDay && delta.receipts.some((row) => row?.day < resetDay))
     throw Error("Espelho anterior ao reinício do estoque.");
   const registered = new Set(state.receipts.map(receiptIdentity));
-  if (delta.receipts.some((row) => row?.conference === true && registered.has(receiptIdentity(row))))
-    throw Error("A conferência já tem um recebimento registrado para esta data, manobra e código.");
+  const eventKey = (row) => row.day + "|" + (row.event || "principal");
+  const conferences = new Set(state.receipts.filter((row) => row.conference).map(eventKey));
+  if (delta.receipts.some((row) => row?.conference === true &&
+      (registered.has(receiptIdentity(row)) || conferences.has(eventKey(row)))))
+    throw Error("A conferência desta manobra já foi registrada.");
   const plan = planReceipts(state.items, state.receipts, delta.receipts, at, { physicalOnly: true });
   if (plan.receipts.some((row) => row.conference === true && row.confirmed > 0 &&
       row.credited.f !== row.confirmed))
@@ -231,7 +240,8 @@ app.get("/health", (_, res) =>
     authVersion: 4,
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
-    stockPdfVersion: 1,
+    stockPdfVersion: 2,
+    operationVersion: 3,
   }),
 );
 app.use(
@@ -267,6 +277,68 @@ app.get("/api/revision", (req, res) => {
   if (auth.requirePermission(req, res, "inventory.read"))
     res.json(revisionInfo.get());
 });
+const draftGuard = (req, res, next) => {
+  if (auth.requirePermission(req, res, "receipts.import") &&
+      auth.requirePermission(req, res, "inventory.read")) next();
+};
+const draftOwner = (req) => String(req.user?.id ?? "bootstrap");
+app.get("/api/conference-drafts", draftGuard, (req, res) => {
+  const { day, event } = req.query;
+  const owner = draftOwner(req);
+  if (typeof day === "string" && typeof event === "string") {
+    const row = db.prepare("SELECT version, updated_at AS updatedAt, body FROM conference_drafts WHERE owner=? AND day=? AND event=?")
+      .get(owner, day, event);
+    return row ? res.json({ version: row.version, updatedAt: row.updatedAt, draft: JSON.parse(row.body) }) : res.sendStatus(404);
+  }
+  const drafts = db.prepare(`SELECT day, event, version, updated_at AS updatedAt,
+    json_extract(body, '$.file') AS file, json_extract(body, '$.total') AS total,
+    json_extract(body, '$.done') AS done FROM conference_drafts WHERE owner=? ORDER BY updated_at DESC`).all(owner);
+  res.json({ drafts });
+});
+app.post("/api/conference-drafts", draftGuard, express.json({ limit: "8mb" }), (req, res) => {
+  const { day, event, version, draft } = req.body ?? {};
+  if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day ||
+      day > saoPauloDay() || typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) ||
+      !Number.isSafeInteger(version) || version < 0)
+    return res.status(422).json({ message: "Identificação do rascunho inválida." });
+  const owner = draftOwner(req);
+  const conflict = () => res.status(409).json({ message: "Rascunho alterado em outro aparelho. Abra a versão salva antes de continuar." });
+  if (draft === null) {
+    const removed = db.prepare("DELETE FROM conference_drafts WHERE owner=? AND day=? AND event=? AND version=?")
+      .run(owner, day, event, version);
+    return removed.changes ? res.json({ removed: true }) : conflict();
+  }
+  const text = (value) => typeof value === "string" && value.length <= 1000;
+  const qty = (value) => value === null || (Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER);
+  if (!draft || draft.date !== day || !text(draft.file) ||
+      !Array.isArray(draft.recs) || draft.recs.length < 1 || draft.recs.length > 10000 ||
+      draft.recs.some((row) => !row || row.day !== day || (row.event || "principal") !== event ||
+        row.file !== draft.file || row.conference !== true || row.saldo !== null ||
+        typeof row.code !== "string" || !/^\d{1,8}$/.test(row.code) || !qty(row.requested) || !qty(row.confirmed) ||
+        !["name", "segment", "location", "unit", "ofr", "index"].every((key) => text(row[key]))) ||
+      new Set(draft.recs.map((row) => row.code)).size !== draft.recs.length)
+    return res.status(422).json({ message: "A checklist do rascunho contém dados inválidos." });
+  const updatedAt = new Date().toISOString();
+  const body = JSON.stringify({
+    date: day, file: draft.file, recs: draft.recs,
+    total: draft.recs.length, done: draft.recs.filter((row) => row.confirmed !== null).length,
+  });
+  if (version === 0 && db.prepare(`SELECT 1 FROM inventory,
+    json_each(inventory.body, '$.receipts') AS receipt
+    WHERE inventory.id=1 AND json_extract(receipt.value, '$.conference')=1
+    AND json_extract(receipt.value, '$.day')=?
+    AND COALESCE(json_extract(receipt.value, '$.event'), 'principal')=? LIMIT 1`).get(day, event))
+    return res.status(409).json({ message: "A conferência desta manobra já foi registrada." });
+  const saved = version === 0
+    ? db.prepare("INSERT OR IGNORE INTO conference_drafts VALUES (?,?,?,1,?,?)").run(owner, day, event, updatedAt, body)
+    : db.prepare("UPDATE conference_drafts SET version=version+1, updated_at=?, body=? WHERE owner=? AND day=? AND event=? AND version=?")
+      .run(updatedAt, body, owner, day, event, version);
+  if (saved.changes) return res.json({ version: version + 1, updatedAt });
+  const existing = db.prepare("SELECT version, updated_at AS updatedAt FROM conference_drafts WHERE owner=? AND day=? AND event=? AND version=? AND body=?")
+    .get(owner, day, event, version + 1, body);
+  return existing ? res.json(existing) : conflict();
+});
 let pdfBusy = false;
 app.post("/api/stock-pdf", (req, res, next) => {
   if (auth.requirePermission(req, res, "inventory.write")) next();
@@ -277,37 +349,66 @@ app.post("/api/stock-pdf", (req, res, next) => {
   pdfBusy = true;
   try {
     const digest = createHash("sha256").update(req.body).digest("hex");
-    const { date, pages, balances } = await readStockPdf(req.body);
+    const { date, pages, balances, descriptions } = await readStockPdf(req.body);
     const current = one.get();
     const state = JSON.parse(current.body);
     const catalog = new Set(state.items.map((row) => row.code));
-    const unknown = [...balances.keys()].filter((code) => !catalog.has(code));
-    if (unknown.length)
-      return res.status(422).json({ message: `O PDF tem ${unknown.length} códigos fora do cadastro (${unknown.slice(0, 8).join(", ")}). Nenhum saldo foi gravado.` });
+    const absentSlo = officialSloCatalog.filter((row) => !catalog.has(row.code));
+    const restoreSlo = absentSlo.some((row) => balances.has(row.code)) ? absentSlo : [];
+    const officialAdditions = new Map(restoreSlo.map((row) => [row.code, row]));
+    const knownPdfCodes = pdfCatalog();
+    const previousCatalog = new Map(knownPdfCodes.map((row) => [row.code, row]));
+    const unknown = [...balances.keys()].filter((code) => !catalog.has(code))
+      .map((code) => ({ code, ...descriptions.get(code), ...previousCatalog.get(code), ...officialAdditions.get(code) }));
     const cleared = state.items.filter((row) => row.s !== null && !balances.has(row.code)).length;
-    const already = state.audit.some((event) => event.action === "Importação diária de saldo sistêmico" &&
+    const previous = state.audit.findLast((event) => event.action === "Importação diária de saldo sistêmico" &&
       event.detail.startsWith(date + " "));
-    const preview = { date, pages, items: balances.size, cleared, revision: current.rev, digest, already };
+    const previousDigest = previous?.detail.match(/SHA-256 ([a-f0-9]{64})$/)?.[1] ?? null;
+    const already = previousDigest === digest;
+    const replacement = !!previous && !already;
+    const canReplace = !!req.bootstrap || !!req.permissions?.["backup.restore"];
+    const changed = state.items.filter((row) => balances.has(row.code) && balances.get(row.code) !== row.s).length;
+    const incomplete = unknown.filter((row) => !row.name).map((row) => row.code);
+    const missingOfficial = restoreSlo.filter((row) => !balances.has(row.code));
+    const preview = { date, pages, items: balances.size, cleared, changed, newCodes: unknown.length,
+      officialCatalogRestored: missingOfficial.length,
+      unknown: unknown.slice(0, 12).map(({code, name, unit}) => ({ code, name, unit })),
+      incomplete, revision: current.rev, digest, already, replacement, canReplace };
     if (req.query.apply !== "1") return res.json(preview);
     if (!auth.requirePermission(req, res, "inventory.write")) return;
     if (String(current.rev) !== req.query.revision || digest !== req.query.digest)
       return res.status(409).json({ message: "O estoque ou o arquivo mudou. Gere a prévia novamente." });
     if (date !== saoPauloDay() || already)
       return res.status(422).json({ message: already ? "O PDF deste dia já foi gravado." : "Para gravar, use o PDF com a data de hoje." });
+    if (replacement && !auth.requirePermission(req, res, "backup.restore")) return;
+    if (replacement && req.query.replace !== "1")
+      return res.status(422).json({ message: "Confirme a correção do saldo já importado hoje." });
+    if (incomplete.length || (unknown.length && req.query.addCodes !== "1"))
+      return res.status(422).json({ message: incomplete.length
+        ? `Descrição ausente para os códigos ${incomplete.slice(0, 8).join(", ")}. Confira o relatório de origem.`
+        : "Confirme a inclusão dos novos códigos identificados no PDF." });
     const at = new Date().toISOString();
+    const additions = unknown.filter(({ code }) => !officialAdditions.has(code)).map(({ code, name, unit }) => previousCatalog.get(code) ?? {
+      code, name, p12: "", segment: "", group: "RELATÓRIO SLO", family: unit ?? "",
+      subs: [], extra: [], members: [], cd30: null, hist: null, factor: null,
+    });
+    state.items.push(...[...restoreSlo, ...additions].map((row) => ({
+      ...row, s: null, sd: null, st: null, source: null,
+      f: 0, fd: date, ft: null, fsource: null, manual: null, monitor: "Auto",
+    })));
     for (const row of state.items) {
       const balance = balances.get(row.code);
       if (balance === undefined && row.s === null) continue;
       row.s = balance ?? null;
       row.sd = balance === undefined ? null : date;
-      row.st = balance === undefined ? null : at;
+      row.st = at;
       row.source = balance === undefined ? null : "Espelho";
       row.sCountDay = date;
     }
     const actor = actorFor(req);
     state.audit.push({ at, action: "Importação diária de saldo sistêmico", code: "",
-      detail: `${date} · ${pages} páginas · ${balances.size} códigos · SHA-256 ${digest}`, actor });
-    if (!validBackup(state)) throw Error("O conjunto de saldos não passou na validação do estoque.");
+      detail: `${date} · ${pages} páginas · ${balances.size} códigos · ${changed} alterados · ${cleared} sem referência · ${unknown.length} novos no relatório${missingOfficial.length ? " · " + missingOfficial.length + " recuperados do catálogo" : ""}${previousDigest ? " · Corrige " + previousDigest : ""} · SHA-256 ${digest}`, actor });
+    if (!validBackup(state, [...knownPdfCodes, ...additions])) throw Error("O conjunto de saldos não passou na validação do estoque.");
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare("INSERT OR IGNORE INTO restore_backups VALUES (?,?,?)").run(current.rev, at, current.body);
@@ -315,6 +416,8 @@ app.post("/api/stock-pdf", (req, res, next) => {
         db.exec("ROLLBACK");
         return res.status(409).json({ message: "O estoque mudou. Gere a prévia novamente." });
       }
+      for (const row of additions)
+        db.prepare("INSERT OR IGNORE INTO pdf_catalog VALUES (?,?)").run(row.code, JSON.stringify(row));
       auth.recordAuthor(req, current.rev + 1, at, "stock-pdf");
       db.exec("COMMIT");
     } catch (error) {
@@ -375,15 +478,15 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   }
   const current = one.get();
   if (revision !== current.rev) return res.sendStatus(409);
+  const updatedAt = new Date().toISOString();
   let state;
   try {
     state =
-      restore || applyChanges(JSON.parse(current.body), delta, actorFor(req));
-    if (!validBackup(state)) return res.sendStatus(422);
+      restore || applyChanges(JSON.parse(current.body), delta, actorFor(req), updatedAt);
+    if (!validBackup(state, pdfCatalog())) return res.sendStatus(422);
   } catch {
     return res.sendStatus(422);
   }
-  const updatedAt = new Date().toISOString();
   db.exec("BEGIN IMMEDIATE");
   try {
     if (restore)
@@ -395,6 +498,13 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
     if (!update.run(JSON.stringify(state), updatedAt, revision).changes) {
       db.exec("ROLLBACK");
       return res.sendStatus(409);
+    }
+    if (!restore) {
+      const conferences = new Map(delta.receipts.filter((row) => row.conference)
+        .map((row) => [row.day + "|" + (row.event || "principal"), row]));
+      const removeDraft = db.prepare("DELETE FROM conference_drafts WHERE owner=? AND day=? AND event=?");
+      for (const { day, event } of conferences.values())
+        removeDraft.run(draftOwner(req), day, event || "principal");
     }
     auth.recordAuthor(
       req,
@@ -446,7 +556,7 @@ app.post("/api/movements", express.json({ limit: "10kb" }), (req, res) => {
   try {
     state = applyMovement(JSON.parse(current.body), operation, at);
     state.audit.at(-1).actor = actorFor(req);
-    if (!validBackup(state)) throw Error("Estado incompatível com o cadastro.");
+    if (!validBackup(state, pdfCatalog())) throw Error("Estado incompatível com o cadastro.");
   } catch (error) {
     return res.status(422).json({ message: error.message });
   }
