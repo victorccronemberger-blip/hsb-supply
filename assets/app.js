@@ -1288,7 +1288,7 @@ function closeConsultedMirror() {
   conferenceStatus = "";
   conferenceStore();
   render();
-  document.querySelector(".conference-upload")?.focus({ preventScroll: true });
+  $("conference-file")?.focus({ preventScroll: true });
 }
 function recoverSavedConference() {
   if (!conferenceDraft?.recs.length || dirty || failed) return;
@@ -1311,6 +1311,7 @@ function conferenceView() {
   const title = conferenceDraft && receiptBeforeReset(conferenceDraft.date) ? "Consulta de espelho antigo" : "Consulta de manobra já registrada";
   return `<section class="panel conference-start">
     <h1>Conferência de recebimento</h1>
+    <p>O espelho atualiza o físico. Use o PDF para o saldo sistêmico.</p>
     ${archiveNotice ? `<strong>${title}</strong>` : `<ol class="conference-steps">
       <li ${!conferenceDraft ? 'aria-current="step"' : ""}>Importar espelho</li>
       <li ${conferenceDraft ? 'aria-current="step"' : ""}>Conferir itens</li>
@@ -1321,11 +1322,14 @@ function conferenceView() {
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
     </details>
-    <button type="button" class="btn primary conference-upload" onclick="openConferenceFile()">${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}</button>
-    <input class="conference-file" id="conference-file" tabindex="-1" aria-label="Arquivo do espelho" type="file" accept=".xlsx,.xlsm" onchange="conferenceLoad(this)">
+    <label class="btn primary conference-upload native-upload">
+      ${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}
+      <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)">
+    </label>
     ${archiveNotice ? '<button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>' : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
+    ${stockPdfPanel(true)}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
 }
 function importView() {
@@ -2244,14 +2248,15 @@ async function checkStockPdf(file, apply = false) {
     output.textContent = error.message;
   }
 }
-function stockPdfPanel() {
+function stockPdfPanel(compact = false) {
   if (!hasAccess("inventory.write")) return "";
   const message = sessionStorage.getItem("cyara:stock-pdf-confirmed") || "";
   sessionStorage.removeItem("cyara:stock-pdf-confirmed");
-  return `<section class="panel"><h2>Saldo sistêmico diário</h2>
-    <p>Escolha o PDF de Saldo de Estoque. Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda.</p>
-    <input id="stock-pdf-file" class="file" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
-    <button type="button" class="btn primary" onclick="$('stock-pdf-file').click()">Importar PDF do saldo sistêmico</button>
+  return `<section class="${compact ? "stock-pdf-inline" : "panel"}"><h2>Saldo sistêmico diário</h2>
+    <p>${compact ? "Use o PDF para atualizar somente o saldo sistêmico." : "Confira a data, o total de páginas e os saldos antes de gravar. O físico não muda."}</p>
+    <label class="btn primary native-upload">Importar PDF do saldo sistêmico
+      <input id="stock-pdf-file" aria-label="Importar PDF do saldo sistêmico" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
+    </label>
     <p id="stock-pdf-status" role="status">${esc(message)}</p>
     <button type="button" id="stock-pdf-confirm" class="btn primary" hidden onclick="checkStockPdf(stockPdfSelection?.file,true)">Confirmar saldo sistêmico</button></section>`;
 }
