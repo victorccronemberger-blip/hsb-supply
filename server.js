@@ -3,7 +3,7 @@ import compression from "compression";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { officialSloCatalog, validBackup } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptKey, receiptResetDay } from "./public/receipt-rules.js";
@@ -60,6 +60,15 @@ CREATE TABLE IF NOT EXISTS stocktake_removals (
 CREATE TABLE IF NOT EXISTS stocktake_reviews (
   stocktake_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending',
   decided_at TEXT, decided_by TEXT, reason TEXT, revision INTEGER, request_hash TEXT
+);
+CREATE TABLE IF NOT EXISTS stocktake_photos (
+  stocktake_id TEXT NOT NULL, id TEXT NOT NULL, status TEXT NOT NULL, code TEXT,
+  qty REAL NOT NULL, note TEXT NOT NULL, who TEXT NOT NULL, counted_at TEXT NOT NULL, jpeg BLOB NOT NULL,
+  reviewed_by TEXT, reviewed_at TEXT, request_hash TEXT,
+  PRIMARY KEY (stocktake_id, id)
+);
+CREATE TABLE IF NOT EXISTS stocktake_photo_references (
+  stocktake_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL
 );`);
 db.exec("BEGIN IMMEDIATE");
 try {
@@ -298,7 +307,7 @@ app.get("/health", (_, res) =>
     operationVersion: 6,
     attentionVersion: 2,
     conferenceWorkbookVersion: 1,
-    stocktakeVersion: 4,
+    stocktakeVersion: 5,
   }),
 );
 app.use(
@@ -394,11 +403,18 @@ const setStocktakeRemoval = db.prepare(`INSERT INTO stocktake_removals (stocktak
 const stocktakeReview = db.prepare(`SELECT status, decided_at AS decidedAt, decided_by AS decidedBy, reason, revision
   FROM stocktake_reviews WHERE stocktake_id=?`);
 const adminStocktake = db.prepare("SELECT s.* FROM stocktakes s JOIN stocktake_reviews r ON r.stocktake_id=s.id WHERE s.id=?");
+const photoRows = db.prepare(`SELECT id,status,code,qty,note,who,counted_at AS countedAt,reviewed_by AS reviewedBy,reviewed_at AS reviewedAt
+  FROM stocktake_photos WHERE stocktake_id=? ORDER BY counted_at,id`);
+const insertPhoto = db.prepare(`INSERT INTO stocktake_photos (stocktake_id,id,status,code,qty,note,who,counted_at,jpeg)
+  VALUES (?,?,?,?,?,?,?,?,?)`);
+const hasPendingPhoto = db.prepare("SELECT 1 FROM stocktake_photos WHERE stocktake_id=? AND status='pending' LIMIT 1");
+const stocktakePhotoId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const physicalSnapshot = (item) => item ? [item.f ?? null, item.fd ?? null, item.ft ?? null, item.fsource ?? null, item.fCountDay ?? null] : null;
 function publicStocktake(row) {
   if (!row) return null;
   const { id, version, started, closed, revision, operator, counted, shared } = row;
   return { id, version, started, closed, revision, operator, shared: !!shared, entries: JSON.parse(counted),
+    photos: photoRows.all(id),
     review: closed ? stocktakeReview.get(id) ?? null : null };
 }
 app.get("/api/stocktakes", (req, res) => {
@@ -426,22 +442,33 @@ app.get("/api/stocktakes/:id/activity", (req, res) => {
   res.json({ activity });
 });
 const decimalQuantity = (value) => Number(value.toFixed(6));
-app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
+function stocktakeJpeg(value) {
+  if (typeof value !== "string" || value.length > 560000 || value.length % 4 || !/^[A-Za-z\d+/]+={0,2}$/.test(value)) return null;
+  const jpeg = Buffer.from(value, "base64");
+  return jpeg.length > 128 && jpeg[0] === 255 && jpeg[1] === 216 && jpeg[2] === 255 &&
+    jpeg.at(-2) === 255 && jpeg.at(-1) === 217 ? jpeg : null;
+}
+app.post("/api/stocktakes", express.json({ limit: "565kb" }), (req, res) => {
   if (!auth.requirePermission(req, res, "inventory.read") || !auth.requirePermission(req, res, "inventory.write")) return;
   const owner = draftOwner(req);
-  const { action, id, version, lineVersion, key, code, qty, note } = req.body ?? {};
+  const { action, id, version, lineVersion, key, code, qty, note, photo, photoId } = req.body ?? {};
   const who = actorFor(req)?.nome ?? "Conta inicial";
   const conflict = "A contagem mudou em outro aparelho. Atualize antes de registrar.";
-  if (!["start", "add", "correct", "remove", "finish"].includes(action) ||
+  if (!["start", "add", "correct", "remove", "finish", "photo-pending", "remove-photo"].includes(action) ||
       (action !== "start" && (typeof id !== "string" || !Number.isInteger(version) || version < 1)) ||
       (action === "remove" && (lineVersion === undefined || typeof code !== "string" || !/^\d+$/.test(code))) ||
+      (action === "remove-photo" && (typeof photoId !== "string" || !stocktakePhotoId.test(photoId))) ||
       (lineVersion !== undefined && (!Number.isInteger(lineVersion) || lineVersion < 1)) ||
       typeof key !== "string" || !/^[a-f0-9-]{36}$/i.test(key))
     return res.status(422).json({ message: "Identificação da contagem inválida." });
-  if (["add", "correct"].includes(action) && (typeof code !== "string" || !/^\d+$/.test(code) ||
+  const counting = ["add", "correct", "photo-pending"].includes(action);
+  if (counting && ((action !== "photo-pending" && (typeof code !== "string" || !/^\d+$/.test(code))) ||
       !Number.isFinite(qty) || qty < 0 || qty > Number.MAX_SAFE_INTEGER || decimalQuantity(qty) !== qty ||
       typeof note !== "string" || note.length > 240))
     return res.status(422).json({ message: "Informe um código e uma quantidade válida, com até seis casas decimais." });
+  const jpeg = photo === undefined ? null : stocktakeJpeg(photo);
+  if ((photo !== undefined && (!counting || !jpeg || !stocktakePhotoId.test(key))) || (action === "photo-pending" && !jpeg))
+    return res.status(422).json({ message: "Selecione uma foto válida. A identificação posterior precisa de uma imagem." });
   const fingerprint = createHash("sha256").update(JSON.stringify(req.body)).digest("hex");
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -479,7 +506,8 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
     const entryIndex = entries.findIndex((entry) => entry.code === code);
     const existing = entries[entryIndex];
     if (action === "finish") {
-      if (!entries.length) throw Object.assign(Error("Adicione pelo menos um código à contagem."), { status: 422 });
+      const pendingPhoto = hasPendingPhoto.get(id);
+      if (!entries.length && !pendingPhoto) throw Object.assign(Error("Adicione pelo menos um item à contagem."), { status: 422 });
       const catalog = new Map(JSON.parse(one.get().body).items.map((item) => [item.code, item]));
       for (const entry of entries) {
         const item = catalog.get(entry.code);
@@ -489,13 +517,27 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
         entry.physicalChangedBeforeClose = entry.physicalAtCount !== undefined &&
           JSON.stringify(entry.physicalAtCount) !== JSON.stringify(entry.physicalAtClose);
       }
+      if (pendingPhoto) {
+        const snapshot = Object.fromEntries([...catalog].map(([code, item]) => [code, [item.s, item.sd, physicalSnapshot(item)]]));
+        db.prepare("INSERT INTO stocktake_photo_references VALUES (?,?)").run(id, JSON.stringify(snapshot));
+      }
       db.prepare("INSERT INTO stocktake_reviews (stocktake_id) VALUES (?)").run(id);
       logStocktake.run(id, who, "finish", null, null, null, "", at);
+    } else if (action === "photo-pending") {
+      insertPhoto.run(id, randomUUID(), "pending", null, qty, note.trim(), who, at, jpeg);
+      logStocktake.run(id, who, action, null, qty, null, note.trim(), at);
+    } else if (action === "remove-photo") {
+      const removed = db.prepare(`UPDATE stocktake_photos SET status='discarded',reviewed_by=?,reviewed_at=?
+        WHERE stocktake_id=? AND id=? AND status='pending' RETURNING qty,note`).get(who, at, id, photoId);
+      if (!removed) throw Object.assign(Error(conflict), { status: 409 });
+      logStocktake.run(id, who, action, null, removed.qty, null, removed.note, at);
     } else if (action === "remove") {
       if (!existing || lineVersion > version || lineVersion !== (existing.version ?? row.version))
         throw Object.assign(Error(conflict), { status: 409 });
       entries.splice(entryIndex, 1);
       setStocktakeRemoval.run(id, code, nextVersion);
+      db.prepare("UPDATE stocktake_photos SET status='discarded',reviewed_by=?,reviewed_at=? WHERE stocktake_id=? AND code=? AND status='linked'")
+        .run(who, at, id, code);
       logStocktake.run(id, who, "remove", code, existing.qty, null, existing.note ?? "", at);
     } else {
       const item = JSON.parse(one.get().body).items.find((item) => item.code === code);
@@ -514,6 +556,7 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
         version: nextVersion, correctionVersion: action === "correct" ? nextVersion : existing?.correctionVersion ?? 1 };
       if (existing) Object.assign(existing, entry);
       else entries.push(entry);
+      if (jpeg) insertPhoto.run(id, randomUUID(), "linked", code, qty, note.trim(), who, at, jpeg);
       logStocktake.run(id, who, action, code, qty, total, note.trim(), at);
     }
     const closed = action === "finish" ? at : null;
@@ -572,6 +615,90 @@ app.get("/api/admin/stocktakes/:id", (req, res) => {
   if (!row) return res.status(404).json({ message: "Inventário indisponível para avaliação." });
   res.json(stocktakeReviewDetails(row, JSON.parse(one.get().body)));
 });
+app.get("/api/admin/stocktakes/:id/catalog", (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const row = adminStocktake.get(req.params.id);
+  if (!row) return res.sendStatus(404);
+  const normalize = (text) => String(text ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim();
+  if (typeof req.query.q !== "string" || req.query.q.length > 120) return res.sendStatus(422);
+  const query = normalize(req.query.q);
+  if (!query) return res.json({ items: [] });
+  const snapshot = JSON.parse(db.prepare("SELECT snapshot FROM stocktake_photo_references WHERE stocktake_id=?").get(row.id)?.snapshot ?? "{}");
+  const counted = new Map(JSON.parse(row.counted).map((entry) => [entry.code, entry.qty]));
+  const items = JSON.parse(one.get().body).items.filter((item) => Object.hasOwn(snapshot, item.code) &&
+    (item.code.startsWith(query) || normalize(item.name).includes(query) || normalize(item.p12).includes(query)))
+    .sort((a, b) => Number(b.code === query) - Number(a.code === query)).slice(0, 18)
+    .map(({ code, name, p12, segment }) => ({ code, name, p12, segment, counted: counted.get(code) ?? null }));
+  res.json({ items });
+});
+app.get("/api/admin/stocktakes/:id/photos/:photoId", (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const photo = db.prepare("SELECT jpeg FROM stocktake_photos WHERE stocktake_id=? AND id=?").get(req.params.id, req.params.photoId);
+  if (!photo) return res.sendStatus(404);
+  res.set("Cross-Origin-Resource-Policy", "same-site").type("image/jpeg").send(Buffer.from(photo.jpeg));
+});
+app.post("/api/admin/stocktakes/:id/photos/:photoId", express.json({ limit: "4kb" }), (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { id, photoId } = req.params;
+  const { decision, code, version, key } = req.body ?? {};
+  const link = decision === "link";
+  if (!stocktakePhotoId.test(photoId) || typeof key !== "string" || !stocktakePhotoId.test(key) ||
+      !Number.isInteger(version) || version < 1 || (!link && decision !== "discard") ||
+      (link && (typeof code !== "string" || !/^\d+$/.test(code))))
+    return res.status(422).json({ message: "Confira o código escolhido para a foto." });
+  const requestHash = createHash("sha256").update(JSON.stringify([req.user.id, key, decision, code, version])).digest("hex");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    auth.assertAdmin(req);
+    const row = adminStocktake.get(id);
+    const photo = db.prepare(`SELECT status,qty,note,who,counted_at AS countedAt,request_hash AS requestHash
+      FROM stocktake_photos WHERE stocktake_id=? AND id=?`).get(id, photoId);
+    if (!row || !photo) throw Object.assign(Error("Foto indisponível neste inventário."), { status: 404 });
+    const state = JSON.parse(one.get().body);
+    if (photo.requestHash === requestHash) {
+      db.exec("COMMIT");
+      return res.json(stocktakeReviewDetails(row, state));
+    }
+    if (stocktakeReview.get(id)?.status !== "pending" || row.version !== version || photo.status !== "pending")
+      throw Object.assign(Error("A foto ou o inventário já foi atualizado. Confira a revisão antes de continuar."), { status: 409 });
+    const entries = JSON.parse(row.counted);
+    const who = actorFor(req).nome;
+    const at = new Date().toISOString();
+    const nextVersion = row.version + 1;
+    let total = null;
+    if (link) {
+      const item = state.items.find((row) => row.code === code);
+      const snapshot = JSON.parse(db.prepare("SELECT snapshot FROM stocktake_photo_references WHERE stocktake_id=?").get(id)?.snapshot ?? "{}");
+      if (!item || !Object.hasOwn(snapshot, code))
+        throw Object.assign(Error("Escolha um código do catálogo usado no fechamento."), { status: 422 });
+      const existing = entries.find((entry) => entry.code === code);
+      const [system, systemDay, physical] = JSON.parse(row.reference)[code] ?? [null, null, null];
+      const [systemAtClose, systemDayAtClose, physicalAtClose] = snapshot[code];
+      total = decimalQuantity((existing?.qty ?? 0) + photo.qty);
+      if (!Number.isFinite(total) || total > Number.MAX_SAFE_INTEGER)
+        throw Object.assign(Error("A quantidade total excede o limite do inventário."), { status: 422 });
+      const entry = { ...existing, code, name: item.name, segment: item.segment, qty: total, system, systemDay, physical,
+        systemAtClose, systemDayAtClose, physicalAtClose, note: existing?.note || photo.note,
+        countedAt: existing?.countedAt && existing.countedAt > photo.countedAt ? existing.countedAt : photo.countedAt,
+        countedBy: existing?.countedAt && existing.countedAt > photo.countedAt ? existing.countedBy : photo.who,
+        firstCountedAt: [existing?.firstCountedAt ?? existing?.countedAt, photo.countedAt].filter(Boolean).sort()[0],
+        version: nextVersion };
+      if (existing) Object.assign(existing, entry);
+      else entries.push(entry);
+    }
+    db.prepare(`UPDATE stocktake_photos SET status=?,code=?,reviewed_by=?,reviewed_at=?,request_hash=?
+      WHERE stocktake_id=? AND id=?`).run(link ? "linked" : "discarded", link ? code : null, who, at, requestHash, id, photoId);
+    logStocktake.run(id, who, link ? "photo-linked" : "photo-discarded", link ? code : null, photo.qty, total, photo.note, at);
+    const counted = JSON.stringify(entries);
+    db.prepare("UPDATE stocktakes SET version=?,counted=? WHERE id=?").run(nextVersion, counted, id);
+    db.exec("COMMIT");
+    res.json(stocktakeReviewDetails({ ...row, version: nextVersion, counted }, state));
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
+  }
+});
 app.post("/api/admin/stocktakes/:id", express.json({ limit: "4kb" }), (req, res) => {
   if (!requireStocktakeAdmin(req, res)) return;
   const { decision, version, key, reason = "" } = req.body ?? {};
@@ -596,9 +723,11 @@ app.post("/api/admin/stocktakes/:id", express.json({ limit: "4kb" }), (req, res)
     const actor = actorFor(req);
     let revision = null;
     if (decision === "approved") {
+      if (hasPendingPhoto.get(id)) throw Object.assign(Error("Identifique ou descarte as fotos com código pendente antes de aprovar."), { status: 409 });
       const current = one.get();
       const state = JSON.parse(current.body);
       const { entries } = stocktakeReviewDetails(row, state);
+      if (!entries.length) throw Object.assign(Error("O inventário precisa ter pelo menos um item identificado para aprovação."), { status: 422 });
       const blocked = entries.filter((entry) => entry.blocked);
       if (blocked.length) throw Object.assign(Error(`Saldo físico mudou para ${blocked.length} item(ns) após o início da contagem do código. Revise os itens indicados antes de decidir.`), { status: 409 });
       const day = saoPauloDay(new Date(row.closed));
@@ -615,6 +744,7 @@ app.post("/api/admin/stocktakes/:id", express.json({ limit: "4kb" }), (req, res)
     db.prepare(`UPDATE stocktake_reviews SET status=?, decided_at=?, decided_by=?, reason=?, revision=?, request_hash=?
       WHERE stocktake_id=?`).run(decision, at, actor.nome, reason.trim(), revision, requestHash, id);
     db.prepare("UPDATE stocktakes SET version=version+1 WHERE id=?").run(id);
+    db.prepare("DELETE FROM stocktake_photo_references WHERE stocktake_id=?").run(id);
     logStocktake.run(id, actor.nome, decision, null, null, null, reason.trim(), at);
     db.exec("COMMIT");
     res.json(publicStocktake({ ...row, version: row.version + 1 }));

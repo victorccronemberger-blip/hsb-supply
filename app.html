@@ -921,6 +921,13 @@
       .stocktake-line dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
       .stocktake-line-actions { display: flex; flex-wrap: wrap; gap: 8px; }
       .stocktake-line-actions .btn { min-height: 44px; }
+      #stocktake-form [hidden] { display: none; }
+      .stocktake-mode { justify-self: start; min-height: 44px; }
+      .stocktake-mode[aria-pressed="true"] { background: #e4effd; border-color: #6c91b6; color: #173e70; }
+      .stocktake-photo-box { display: grid; justify-items: start; gap: 8px; padding: 10px; border-radius: 9px; background: #f2f6fa; }
+      .stocktake-photo-box small:empty { display: none; }
+      .stocktake-photo-box img { max-width: 100%; max-height: 180px; border-radius: 8px; object-fit: contain; }
+      .stocktake-photo-line { grid-template-columns: minmax(0, 1fr) auto; }
       .stocktake-tag { display: inline-block; padding: 4px 8px; border-radius: 5px; background: #eef2f6; font-weight: 700; }
       .stocktake-tag.short { background: #fff1d1; color: #624711; }
       .stocktake-tag.excess { background: #e4effd; color: #173e70; }
