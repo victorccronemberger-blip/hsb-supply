@@ -8,6 +8,32 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "./auth.js";
 import { saoPauloDay } from "./movement-rules.js";
+import { stocktakeReportRows, stocktakeReportPrint } from "./stocktake-report.js";
+
+test("relatório usa o sistêmico da emissão, preserva zero e formata hora local", () => {
+  const rows = stocktakeReportRows([
+    { code: "003", name: "Balanço <amostra>", qty: 12, system: 30 },
+    { code: "010", name: "Contagem sem referência", qty: 5 },
+    { code: "020", name: "Sem horário registrado", qty: 0 },
+  ], [
+    { code: "003", s: 8, sd: "2026-12-02", st: "2026-12-03T01:15:11.000Z" },
+    { code: "010", s: null, st: "2026-12-03T01:15:11.000Z" },
+    { code: "020", s: 0, sd: "2026-12-03" },
+  ]);
+  assert.deepEqual(rows.map((row) => row.slice(0, 6)), [
+    ["003", "Balanço <amostra>", 12, 4, "Sobra", 8],
+    ["010", "Contagem sem referência", 5, null, "Sem saldo", null],
+    ["020", "Sem horário registrado", 0, 0, "Conferido", 0],
+  ]);
+  assert.equal(rows[0][6].label, "02/12/2026 22:15:11");
+  assert.equal(rows[1][6], null);
+  assert.equal(rows[2][6].label, "03/12/2026");
+  assert.equal(rows[2][6].dateOnly, true);
+  const html = stocktakeReportPrint(rows, { closed: "2026-12-03T08:00:00Z", generatedAt: new Date("2026-12-03T09:00:00Z") });
+  assert.deepEqual([...html.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((match) => match[1]),
+    ["Código", "Descrição", "Físico contado", "Diferença", "Situação", "Saldo", "Data/Hora do saldo"]);
+  assert.match(html, /Balanço &lt;amostra&gt;/);
+});
 
 async function verifyStocktakeReview(admin, staff) {
   const state = async () => {
@@ -32,6 +58,14 @@ async function verifyStocktakeReview(admin, staff) {
   draft = await count(draft, second.code, 0);
   const closed = await close(draft);
   assert.equal(closed.review.status, "pending");
+  assert.deepEqual(await state(), before);
+  const report = reviewPath(closed.id) + "/report";
+  assert.equal((await staff(report + "?format=xlsx")).status, 401);
+  const workbook = await admin(report + "?format=xlsx");
+  assert.equal(workbook.status, 200);
+  assert.match(workbook.headers.get("content-disposition"), /\.xlsx/);
+  assert.equal(Buffer.from(await workbook.arrayBuffer()).subarray(0, 2).toString(), "PK");
+  assert.equal((await admin(report + "?format=print")).status, 200);
   assert.deepEqual(await state(), before);
   assert.equal((await staff(reviewPath(closed.id), decision(closed, "approved"))).status, 401);
   assert.equal((await (await admin("/api/admin/stocktakes")).json()).sessions[0].id, closed.id);

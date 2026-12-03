@@ -10,6 +10,7 @@ import { planReceipts, receiptIdentity, receiptKey, receiptResetDay } from "./pu
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
+import { stocktakeReportRows, stocktakeReportXlsx, stocktakeReportPrint } from "./stocktake-report.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 // On Hostinger, releases rotate under hbuilds. Keep the database outside all releases and public_html.
@@ -309,6 +310,7 @@ app.get("/health", (_, res) =>
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
+    stocktakeReportVersion: 1,
   }),
 );
 app.use(
@@ -616,6 +618,22 @@ app.get("/api/admin/stocktakes/:id", (req, res) => {
   const row = adminStocktake.get(req.params.id);
   if (!row) return res.status(404).json({ message: "Inventário indisponível para avaliação." });
   res.json(stocktakeReviewDetails(row, JSON.parse(one.get().body)));
+});
+app.get("/api/admin/stocktakes/:id/report", async (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { format } = req.query;
+  if (!["xlsx", "print"].includes(format)) return res.sendStatus(422);
+  const inventory = adminStocktake.get(req.params.id);
+  if (!inventory) return res.sendStatus(404);
+  const rows = stocktakeReportRows(JSON.parse(inventory.counted), JSON.parse(one.get().body).items);
+  if (!rows.length) return res.status(422).json({ message: "Identifique pelo menos um item para gerar a planilha." });
+  if (format === "print") {
+    const { total: pendingPhotos } = db.prepare("SELECT count(*) AS total FROM stocktake_photos WHERE stocktake_id=? AND status='pending'").get(inventory.id);
+    return res.type("html").send(stocktakeReportPrint(rows, { closed: inventory.closed, pendingPhotos, generatedAt: new Date() }));
+  }
+  const file = stocktakeReportXlsx(rows);
+  const name = `Cyara_Inventario_${saoPauloDay(new Date(inventory.closed))}_${inventory.id.slice(0, 8)}.xlsx`;
+  res.attachment(name).type(file.type).send(Buffer.from(await file.arrayBuffer()));
 });
 app.get("/api/admin/stocktakes/:id/catalog", (req, res) => {
   if (!requireStocktakeAdmin(req, res)) return;
