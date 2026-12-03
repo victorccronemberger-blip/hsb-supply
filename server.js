@@ -311,6 +311,7 @@ app.get("/health", (_, res) =>
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
     stocktakeReportVersion: 1,
+    connectedWorkflowVersion: 1,
   }),
 );
 app.use(
@@ -423,7 +424,19 @@ function publicStocktake(row) {
 app.get("/api/stocktakes", (req, res) => {
   if (!auth.requirePermission(req, res, "inventory.read")) return;
   const owner = draftOwner(req);
-  const { id, known } = req.query;
+  const { id, known, summary } = req.query;
+  if (summary === "1") {
+    const active = db.prepare(`SELECT s.id,s.started,json_array_length(s.counted) AS count,
+      (SELECT count(*) FROM stocktake_photos p WHERE p.stocktake_id=s.id AND p.status='pending') AS pendingPhotos
+      FROM stocktakes s WHERE s.shared=1 AND s.closed IS NULL`).get() ?? null;
+    const { pending } = db.prepare(`SELECT count(*) AS pending FROM stocktake_reviews r
+      JOIN stocktakes s ON s.id=r.stocktake_id WHERE r.status='pending' AND (s.shared=1 OR s.owner=?)`).get(owner);
+    const latest = db.prepare(`SELECT s.id,s.closed,r.status FROM stocktakes s
+      LEFT JOIN stocktake_reviews r ON r.stocktake_id=s.id
+      WHERE s.closed IS NOT NULL AND (s.shared=1 OR s.owner=?)
+      ORDER BY (r.status IS 'pending') DESC,s.closed DESC,s.id DESC LIMIT 1`).get(owner) ?? null;
+    return res.json({ active, pending, latest });
+  }
   if (id !== undefined && typeof id !== "string") return res.sendStatus(422);
   const row = id ? stocktakeById.get(owner, id) : sharedStocktake.get();
   if (id && !row) return res.status(404).json({ message: "Inventário indisponível." });

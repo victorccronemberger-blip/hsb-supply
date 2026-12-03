@@ -538,7 +538,7 @@ function renderTable() {
   $("results").innerHTML =
     current === "receipts" ? receiptsTable() : stockTable(getRows());
 }
-function navigate(v) {
+function navigate(v, context = {}) {
   if (
     (["import", "conference"].includes(v) && !hasAccess("receipts.import")) ||
     (v === "batch" && !hasAccess("inventory.write"))
@@ -557,13 +557,30 @@ function navigate(v) {
   }
   if (v !== "batch") batchPending = null;
   current = v;
+  if (v === "attention") {
+    attentionContext = map.has(context.code) ? context.code : "";
+    attentionCode = "";
+    attentionTab = state.attention?.find((entry) => entry.code === attentionContext)?.done ? "done" : "pending";
+  }
+  if (v === "conference") {
+    if (map.has(context.code)) {
+      conferenceFilter = conferenceStatusFilter = "todos";
+      conferenceQuery = "cod:" + context.code;
+    }
+    if (context.report) conferenceReportRef = context.report;
+  }
   search = "";
   filter = "all";
   page = 1;
   render();
-  if (v === "stocktake") void loadStocktake();
+  if (v === "attention" && attentionContext && hasAccess("inventory.write")) selectAttentionMaterial(attentionContext, false);
+  if (v === "stocktake") void loadStocktake(context.session, context.code);
   if (v === "conference") {
-    void loadConferenceDrafts();
+    void loadConferenceDrafts().then(() => {
+      const draft = context.draft;
+      if (current === "conference" && draft && conferenceDrafts.some((row) => row.day + "|" + row.event === draft && !draftWasRegistered(row.day, row.event)) &&
+          (!conferenceDraft || conferenceDraft.date + "|" + conferenceEvent(conferenceDraft) !== draft)) void resumeConferenceDraft(draft);
+    });
     void refreshMirrorAttention().then(() => {
       if (current === "conference" && conferenceDraft && !conferenceSaving) conferenceRefresh();
     });
@@ -676,6 +693,11 @@ function edit(c, count = false) {
       `<button class="btn" onclick="closeModal()">Fechar</button>`,
     ) +
       `<div class="notice info">Físico atual <strong>${fmt(x.f)}</strong> · Sistêmico atual <strong>${fmt(x.s)}</strong><br>Referência sistêmica ${br(x.sd)} · Registro físico ${time(x.ft)}</div>
+      <div class="actions hideprint">
+        <a class="btn operation-context-link" target="_top" href="${materialLink("item/" + c, {})}">Abrir ficha do material</a>
+        ${(writable || state.attention?.some((entry) => entry.code === c && !entry.done)) ?
+          `<a class="btn operation-context-link" target="_top" href="${materialLink("module/attention", { code: c })}">Atenção deste material</a>` : ""}
+      </div>
       ${writable ? `<h2>${count ? "Contagem física" : "Movimentar saldo físico"}</h2>
       <form id="item-movement"><div class="formgrid">
         ${count ? '<input type="hidden" name="mode" value="physical-count"><p>Informe o total contado para definir a nova posição física.</p>' :
@@ -1141,8 +1163,8 @@ function persistConferenceDraft(draft = conferenceDraft) {
   });
   return conferenceDraftQueue;
 }
-async function resumeConferenceDraft() {
-  const selected = $("conference-saved-drafts").value;
+async function resumeConferenceDraft(selection) {
+  const selected = selection || $("conference-saved-drafts").value;
   if (!selected || conferenceLoading || conferenceSaving) return;
   const [day, event] = selected.split("|");
   if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
@@ -1202,7 +1224,12 @@ function suggestConferenceEvent() {
   $("receipt-event").value = receiptEvent;
   conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
-let attentionTab = "pending", attentionCode = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
+let attentionTab = "pending", attentionCode = "", attentionContext = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
+function materialLink(path, params) {
+  const base = location.hostname === "api.cyara.com.br" ? "https://cyara.com.br" : "";
+  const query = new URLSearchParams(params).toString();
+  return esc(base + "/miniapp/#" + path + (query ? "?" + query : ""));
+}
 let indexedAttention = null, trackedAttention = new Map();
 const noAttention = [];
 const attentionList = () => mirrorAttention ?? state.attention ?? noAttention;
@@ -1261,8 +1288,11 @@ function attentionView() {
   const list = state.attention ?? [];
   const done = attentionTab === "done";
   const writable = hasAccess("inventory.write");
+  const visible = list.filter((entry) => (!attentionContext || entry.code === attentionContext) && entry.done === done);
   return `<section class="panel attention-panel">
     <h1>Atenção</h1><p>Acompanhe materiais por código. Quando um item pendente aparecer numa manobra, a conferência vai destacar o que precisa ser verificado.</p>
+    ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
+      <button type="button" class="btn" onclick="navigate('attention')">Ver checklist completa</button></div>` : ""}
     ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
       <label>Buscar material por código ou nome<input id="attention-query" type="search" maxlength="120" autocomplete="off" aria-controls="attention-options" oninput="searchAttentionMaterial()"></label>
       <div id="attention-options" aria-live="polite"></div>
@@ -1276,11 +1306,11 @@ function attentionView() {
       <button class="btn ${!done ? "primary" : ""}" type="button" aria-pressed="${!done}" onclick="setAttentionTab('pending')">Pendentes · ${list.filter((entry) => !entry.done).length}</button>
       <button class="btn ${done ? "primary" : ""}" type="button" aria-pressed="${done}" onclick="setAttentionTab('done')">Concluídos · ${list.filter((entry) => entry.done).length}</button>
     </div>
-    <ul class="attention-checklist">${[...list].filter((entry) => entry.done === done)
+    <ul class="attention-checklist">${visible
       .sort((a, b) => b.at.localeCompare(a.at))
       .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
         <small>Código ${esc(entry.code)} · ${time(entry.at)}</small>
-        ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}</div>
+        ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}<a class="btn operation-context-link" target="_top" href="${materialLink('item/' + entry.code, {})}">Ver material</a></div>
         ${writable ? `<label class="attention-check"><input type="checkbox" ${entry.done ? "checked" : ""} onchange="toggleAttention(this,'${esc(entry.code)}')">Concluído</label>
         <button type="button" class="btn" onclick="selectAttentionMaterial('${esc(entry.code)}')">Editar orientação</button>` : ""}</li>`).join("") ||
         `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
@@ -1308,7 +1338,7 @@ function searchAttentionMaterial() {
   options.innerHTML = matches.map((item) => `<button class="btn" type="button" onclick="selectAttentionMaterial('${esc(item.code)}')">
     ${esc(item.code)} · ${esc(item.name)}</button>`).join("") || "<p>Nenhum material encontrado.</p>";
 }
-function selectAttentionMaterial(code) {
+function selectAttentionMaterial(code, focus = true) {
   const item = map.get(code);
   if (!item) return;
   attentionCode = code;
@@ -1317,7 +1347,7 @@ function selectAttentionMaterial(code) {
   $("attention-selected").textContent = code + " · " + item.name;
   $("attention-save").disabled = false;
   $("attention-note").value = (state.attention ?? []).find((entry) => entry.code === code)?.note ?? "";
-  $("attention-note").focus();
+  if (focus) $("attention-note").focus();
 }
 async function updateAttention(change) {
   const status = $("attention-status");
@@ -1401,7 +1431,7 @@ function visibleConferenceRows() {
     (r) =>
       (conferenceFilter === "todos" ||
         conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
-      (!q || norm(r.code + " " + r.name).includes(q)),
+      (!q || (q.startsWith("cod:") ? r.code === q.slice(4).trim() : norm(r.code + " " + r.name).includes(q))),
   );
 }
 function conferenceSummary(done, readOnly) {
@@ -1429,7 +1459,15 @@ function conferenceRows() {
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
 <option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}</div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+}
+function conferenceMaterialLinks(code) {
+  if (!map.has(code)) return "";
+  return `<details class="conference-item-links"><summary>Opções do material</summary><div class="actions">
+    <a class="btn operation-context-link" target="_top" href="${materialLink("item/" + code, { from: "conference" })}">Ver material</a>
+    <a class="btn operation-context-link" target="_top" href="${materialLink("module/attention", { code, from: "conference" })}">Atenção</a>
+    ${hasAccess("inventory.write") ? `<a class="btn operation-context-link" target="_top" href="${materialLink("module/stocktake", { code, from: "conference" })}">Contar no inventário</a>` : ""}
+  </div></details>`;
 }
 function conferenceRefresh(keepFocus = false) {
   const field = document.querySelector(".conference-filter input[type=search]");
@@ -1637,6 +1675,7 @@ async function conferenceFinish() {
       conferenceDraft = null;
       conferenceStore();
       setConferenceCloudMessage("");
+      conferenceReportRef = "";
       conferenceMessage("Conferência salva. Gere a planilha preenchida no resultado abaixo.");
       render();
       toast("Conferência salva e confirmada pelo servidor.");
@@ -1656,6 +1695,8 @@ function conferenceMessage(message) {
   conferenceStatus = message;
   if ($("conference-status")) $("conference-status").textContent = message;
 }
+let conferenceReportRef = "";
+const conferenceReportKey = (report) => JSON.stringify([report.date, report.event, report.recs[0]?.loaded]);
 function savedConferences() {
   const receipts = (dirty || failed ? lastConfirmed : state).receipts;
   const reports = new Map();
@@ -1666,14 +1707,21 @@ function savedConferences() {
     if (!reports.has(key)) reports.set(key, { date: row.day, file: row.file, event, recs: [], saved: true });
     reports.get(key).recs.push(row);
   }
-  return [...reports.values()].reverse();
+  return [...reports.values()].sort((a, b) => b.recs[0].loaded.localeCompare(a.recs[0].loaded));
 }
 function latestConference() {
   return savedConferences()[0];
 }
 function conferenceReport() {
-  const report = latestConference();
-  if (!report) return "";
+  const reports = savedConferences();
+  if (!reports.length) return "";
+  const selected = conferenceReportRef ? reports.findIndex((report) => conferenceReportKey(report) === conferenceReportRef) : 0;
+  const report = reports[selected];
+  const selector = `<label>Manobra concluída<select aria-label="Manobra concluída" onchange="selectConferenceReport(Number(this.value))">
+    ${!report ? '<option value="" selected disabled>Escolha uma manobra</option>' : ""}
+    ${reports.map((item, index) => `<option value="${index}" ${selected === index ? "selected" : ""}>${br(item.date)} · ${esc(item.event)} · ${time(item.recs[0].loaded)}</option>`).join("")}
+  </select></label>`;
+  if (!report) return `<section class="panel conference-report"><h2>Resultado da conferência</h2>${selector}<p>A manobra solicitada está indisponível. Escolha no histórico.</p></section>`;
   const total = report.recs.length;
   const missing = report.recs.filter((row) => row.confirmed === 0).length;
   const partial = report.recs.filter((row) =>
@@ -1681,7 +1729,7 @@ function conferenceReport() {
   const critical = getRows().filter((row) => row.critical).length;
   const basis = { system: "saldo sistêmico", physical: "saldo físico conferido",
     recent: "saldo mais recente disponível por material" }[state.settings.base];
-  return `<section class="panel conference-report"><h2>Resultado da última conferência</h2>
+  return `<section class="panel conference-report"><h2>${reports.length > 1 ? "Resultado da conferência" : "Resultado da última conferência"}</h2>${reports.length > 1 ? selector : ""}
     <p>${esc(report.file)} · ${br(report.date)} · ${esc(report.event)}</p>
     <div class="conference-summary"><span><strong>${total}</strong> itens conferidos</span>
     <span><strong>${total - missing - partial}</strong> recebidos sem falta registrada</span>
@@ -1689,15 +1737,22 @@ function conferenceReport() {
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <p>Base da lista crítica: ${basis}.</p>
     <div class="actions"><button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>
-    <button class="btn" onclick="openConferenceNS()">Revisar relatório NS</button>
-    <button class="btn" onclick="openConferenceNS();emailCopy('body')">Copiar NS</button>
-    <button class="btn" onclick="openConferenceNS();emailDownload()">Baixar NS</button>
+    <button class="btn" onclick="openConferenceNS(${selected})">Revisar relatório NS</button>
+    <button class="btn" onclick="openConferenceNS(${selected});emailCopy('body')">Copiar NS</button>
+    <button class="btn" onclick="openConferenceNS(${selected});emailDownload()">Baixar NS</button>
     <button class="btn" onclick="openConferenceCritical()">Ver lista crítica</button></div>
     <p id="conference-workbook-status" role="status"></p>
     <label id="conference-workbook-pick" class="stock-file-action native-upload" hidden>
       ${stockFileLabel("sheet", "Selecionar espelho original", "Excel · mantém as abas e o modelo")}
       <input id="conference-workbook-file" aria-label="Selecionar espelho original" type="file" accept=".xlsx,.xlsm" onchange="generateConferenceWorkbook(this.files[0]);this.value=''">
     </label></section>`;
+}
+function selectConferenceReport(index) {
+  const report = savedConferences()[index];
+  if (!report) return;
+  conferenceReportRef = conferenceReportKey(report);
+  document.querySelector(".conference-report").outerHTML = conferenceReport();
+  document.querySelector(".conference-report select")?.focus();
 }
 let retainedConferenceWorkbook = null;
 function keepConferenceWorkbook(draft, file) {
@@ -1712,7 +1767,7 @@ async function archiveConferenceWorkbook(file) {
   return (await response.json()).digest;
 }
 async function generateConferenceWorkbook(file) {
-  const report = latestConference();
+  const report = conferenceReportRef ? savedConferences().find((item) => conferenceReportKey(item) === conferenceReportRef) : latestConference();
   const output = $("conference-workbook-status");
   const pick = $("conference-workbook-pick");
   const button = $("conference-workbook-generate");
@@ -1775,6 +1830,11 @@ function openConferenceNS(index = 0) {
   navigate("email");
   emailPartial = true;
   emailPrepare(report);
+}
+function returnToConference() {
+  const report = emailDraft?.saved ? conferenceReportKey(emailDraft) : "";
+  if (window.parent !== window) window.parent.location.hash = "module/conference?" + new URLSearchParams({ report });
+  else navigate("conference", { report });
 }
 function openConferenceFile() {
   if (!hasAccess("receipts.import")) return;
@@ -2014,6 +2074,7 @@ let stocktakeLoading = false, stocktakeSaving = false, stocktakeExporting = fals
 let stocktakeWatchUnavailable = false;
 let stocktakeCode = "", stocktakeCorrecting = false, stocktakeFilter = "all", stocktakeInputVersion = null, stocktakeLineVersion = null;
 let stocktakeUnidentified = false, stocktakePhoto = "", stocktakePhotoLoading = false, stocktakePhotoGeneration = 0;
+let stocktakeInitialCode = "";
 const stocktakeFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
 const stocktakeQty = (value) => value === null ? "—" : stocktakeFormat.format(value);
 const stocktakePendingKey = "cyara:stocktake-pending:" + (window.hsbBoot.account?.user?.id || "bootstrap");
@@ -2035,9 +2096,10 @@ async function stocktakeRequest(path = "", body) {
   if (!response.ok) throw Object.assign(Error(result.message || "O servidor não confirmou a operação."), { status: response.status });
   return result;
 }
-async function loadStocktake(id) {
+async function loadStocktake(id, code) {
   if (stocktakeLoading || stocktakeSaving) return;
   stocktakeLoading = true;
+  stocktakeInitialCode = typeof code === "string" && map.has(code) ? code : "";
   try {
     const result = await stocktakeRequest(id ? "?id=" + encodeURIComponent(id) : "");
     stocktakeSession = result.session;
@@ -2053,7 +2115,10 @@ async function loadStocktake(id) {
     stocktakeMessage = error.message || "O inventário está temporariamente indisponível.";
   } finally {
     stocktakeLoading = false;
-    if (current === "stocktake") render();
+    if (current === "stocktake") {
+      render();
+      if (stocktakeSession && stocktakeInitialCode) chooseStocktakeCode(stocktakeInitialCode, false, false);
+    }
   }
 }
 async function watchStocktake() {
@@ -2082,6 +2147,7 @@ async function watchStocktake() {
       stocktakeMessage = fresh.session?.closed ? (fresh.session.review?.status === "pending" ?
         "Inventário finalizado e enviado para aprovação." : "Decisão registrada pela administração.") : "";
       render();
+      if (fresh.session && !fresh.session.closed && stocktakeInitialCode) chooseStocktakeCode(stocktakeInitialCode, false, false);
     } else {
       $("stocktake-summary").innerHTML = stocktakeSummary();
       $("stocktake-list").innerHTML = stocktakeList();
@@ -2197,6 +2263,7 @@ function stocktakeView() {
     <p id="stocktake-status" role="status">${esc(stocktakeMessage)}</p>
     ${stocktakePending ? '<button type="button" class="btn primary" onclick="saveStocktake(stocktakePending)">Verificar operação pendente</button>' : ""}
     ${!s ? (writable ? `<p>Abra uma contagem para toda a equipe. As quantidades registradas pelos participantes aparecem no mesmo inventário.</p>
+      ${stocktakeInitialCode ? `<p>Material selecionado · ${esc(stocktakeInitialCode)} · ${esc(map.get(stocktakeInitialCode)?.name)}</p>` : ""}
       <button type="button" class="btn primary" onclick="saveStocktake({action:'start'})" ${disabled ? "disabled" : ""}>Iniciar inventário</button>`
       : "<p>Nenhum inventário em aberto para a equipe.</p>") : `
     <p><strong>${s.shared ? "Inventário compartilhado" : "Inventário individual anterior"}</strong> · Iniciado por ${esc(s.operator)}<br>Abertura ${time(s.started)} · Revisão de referência ${s.revision}
@@ -2251,7 +2318,7 @@ function searchStocktake() {
     `<button type="button" class="btn" onclick="chooseStocktakeCode('${esc(item.code)}')">${esc(item.code)} · ${esc(item.name)}</button>`).join("") ||
     (query ? "<p>Nenhum material encontrado.</p>" : "");
 }
-function chooseStocktakeCode(code, correct = false) {
+function chooseStocktakeCode(code, correct = false, focus = true) {
   const item = map.get(code);
   if (!item || stocktakeSaving || stocktakePending || !$("stocktake-form")) return;
   const counted = stocktakeSession.entries.find((entry) => entry.code === code);
@@ -2271,8 +2338,10 @@ function chooseStocktakeCode(code, correct = false) {
   $("stocktake-add").textContent = correct ? "Salvar correção do total" : "Adicionar à contagem";
   delete $("stocktake-add").dataset.conflict;
   $("stocktake-add").disabled = stocktakePhotoLoading;
-  $("stocktake-qty").scrollIntoView({ block: "nearest" });
-  $("stocktake-qty").focus({ preventScroll: true });
+  if (focus) {
+    $("stocktake-qty").scrollIntoView({ block: "nearest" });
+    $("stocktake-qty").focus({ preventScroll: true });
+  }
 }
 function selectUnidentifiedStocktake(enabled) {
   stocktakeUnidentified = enabled;
@@ -2442,6 +2511,8 @@ async function saveStocktake(change) {
         updateStocktakePhoto();
         $("stocktake-qty").value = operation.qty;
         $("stocktake-note").value = operation.note;
+      } else if (operation.action === "start" && stocktakeSession && stocktakeInitialCode && !stocktakePending) {
+        chooseStocktakeCode(stocktakeInitialCode, false, false);
       } else if (["add", "remove", "photo-pending", "remove-photo"].includes(operation.action) && !stocktakePending) {
         $("stocktake-search")?.focus({ preventScroll: true });
       }
@@ -3910,7 +3981,7 @@ function emailView() {
     `<div class="drop hideprint" id="email-drop"><p>Arquivo .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Carregar espelho para o NS"}</button>${emailError ? `<p class="redtext" role="alert">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></details>` +
     (p ? attentionBanner(attentionMatches(p.recs)) : "") +
     (p
-      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? '<button class="btn" onclick="navigate(\'conference\')">Voltar à conferência</button>' : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
+      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? (hasAccess("receipts.import") ? '<button class="btn" onclick="returnToConference()">Voltar à conferência</button>' : "") : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')
   );
 }
@@ -4036,9 +4107,19 @@ async function init() {
   showLastChange(window.hsbBoot.updatedAt);
   const params = new URLSearchParams(location.search);
   const requested = params.get("view");
-  if (requested) navigate(requested);
-  if (requested === "email" && params.get("latest") === "1" && latestConference())
-    openConferenceNS();
+  if (requested) navigate(requested, Object.fromEntries(params));
+  if (requested === "email") {
+    const report = params.get("report");
+    if (report) {
+      const found = savedConferences().findIndex((entry) => conferenceReportKey(entry) === report);
+      if (found >= 0) openConferenceNS(found);
+      else {
+        emailError = "A manobra solicitada está indisponível. Escolha uma conferência gravada.";
+        render();
+      }
+    } else if (params.get("latest") === "1" && latestConference()) openConferenceNS();
+  }
+  if (params.get("pdf") === "1") $("stock-pdf-file")?.closest("label")?.scrollIntoView({ block: "nearest" });
   if (params.get("embed") === "1" && window.parent !== window) {
     document.body.classList.add("mini-embedded");
     const link = document.createElement("link");
