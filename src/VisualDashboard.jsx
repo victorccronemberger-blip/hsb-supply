@@ -466,7 +466,7 @@ export default function VisualDashboard({
             <SupplyGlyph kind="delivery" />
           </span>
           <span>
-            <b>Registrar entrada</b>
+            <b>Registrar entrada física</b>
             <small>Lançamento manual</small>
           </span>
           <ChevronRight size={15} />

@@ -96,7 +96,7 @@ function ModuleMenu({ canOpen, navigate }) {
   );
 }
 const modes = {
-  entry: "Entrada",
+  entry: "Entrada física",
   "physical-count": "Contagem física",
   withdrawal: "Retirada física",
   "system-count": "Saldo sistêmico",
@@ -112,6 +112,51 @@ const normalize = (value) =>
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
 const moduleRoute = (name) => name === "receipts" ? "receipts" : "module/" + name;
+function Workday({ snapshot, can, navigate }) {
+  const [drafts, setDrafts] = useState(null);
+  const canConference = can("receipts.import");
+  const date = today();
+  useEffect(() => {
+    if (!canConference) return;
+    const controller = new AbortController();
+    api("/api/conference-drafts", { signal: controller.signal })
+      .then((response) => response.json())
+      .then(({ drafts }) => setDrafts(drafts))
+      .catch(() => {});
+    return () => controller.abort();
+  }, [canConference, snapshot.account.user?.id]);
+  const pdf = snapshot.state.audit.findLast((event) =>
+    event.action === "Importação diária de saldo sistêmico" && event.detail.startsWith(date + " "));
+  const receipts = snapshot.state.receipts.filter((row) => row.conference);
+  const completed = new Set(receipts.filter((row) => row.day === date).map((row) => row.event || "principal"));
+  const registered = new Set(receipts.map((row) => row.day + "|" + (row.event || "principal")));
+  const pending = drafts?.filter((draft) => !registered.has(draft.day + "|" + draft.event)).length;
+  const latest = receipts[receipts.length - 1];
+  const cards = [
+    [FileSpreadsheet, "Saldo sistêmico", pdf ? "PDF de hoje gravado · " + displayTime(pdf.at) : "PDF de hoje pendente",
+      can("inventory.write") ? "module/reports" : null],
+    [ClipboardCheck, "Conferência física", [
+      pending == null ? null : pending + (pending === 1 ? " rascunho" : " rascunhos"),
+      completed.size + (completed.size === 1 ? " concluída hoje" : " concluídas hoje"),
+    ].filter(Boolean).join(" · "), canConference ? "module/conference" : null],
+    [Mail, "Relatório NS", latest ? "Última conferência · " + displayTime(latest.loaded) : "Aguardando uma conferência",
+      latest ? "module/email/latest" : "module/email"],
+  ];
+  return (
+    <section className="mini-workday" aria-labelledby="workday-heading">
+      <h2 id="workday-heading">Operação do dia</h2>
+      <div className="mini-workday-grid">
+        {cards.map(([Icon, title, detail, route]) => {
+          const content = <><Icon size={19} aria-hidden="true" /><span><strong>{title}</strong><small>{detail}</small></span>
+            {route && <ChevronRight size={16} aria-hidden="true" />}</>;
+          return route
+            ? <button type="button" key={title} onClick={() => navigate(route)}>{content}</button>
+            : <div key={title}>{content}</div>;
+        })}
+      </div>
+    </section>
+  );
+}
 const routeNow = () => {
   const route = location.hash.slice(1);
   return route === "module/receipts" ? "receipts" : route || "home";
@@ -425,7 +470,7 @@ export default function MiniApp() {
     }
   }
   const editing = editor ? rows.find((row) => row.id === editor.code) : null;
-  const moduleName = route.startsWith("module/") ? route.slice(7) : null;
+  const moduleName = route.startsWith("module/") ? route.split("/")[1] : null;
   const moduleGroup = moduleGroups.find(([, names]) => names.includes(moduleName));
   const restrictedModule = moduleName && Object.hasOwn(modules, moduleName) &&
     !can(modulePermission(moduleName));
@@ -646,9 +691,10 @@ export default function MiniApp() {
                     onClick={() => can("receipts.import") ? navigate("module/conference") : startPick("entry")}
                   >
                     {can("receipts.import") ? <ClipboardCheck size={16} /> : <Plus size={16} />}
-                    <span>{can("receipts.import") ? "Importar espelho do dia" : "Registrar entrada"}</span>
+                    <span>{can("receipts.import") ? "Importar espelho do dia" : "Registrar entrada física"}</span>
                   </button>
                 </div>
+                <Workday snapshot={snapshot} can={can} navigate={navigate} />
                 {!snapshot.state.settings.confirmed && (
                   <button
                     className="assumption-note"
@@ -862,7 +908,7 @@ export default function MiniApp() {
                 <RelatedModules group={moduleGroup} current={moduleName}
                   canOpen={(name) => can(modulePermission(name))} navigate={navigate}
                   showMenu={() => setMenu(true)} />
-                <LegacyModule key={moduleName} name={moduleName} />
+                <LegacyModule key={route} name={moduleName} latest={route === "module/email/latest"} />
               </>
             ) : (
               <div className="empty">
@@ -1277,7 +1323,7 @@ export default function MiniApp() {
   );
 }
 const movementHelp = {
-  entry: "Soma a quantidade aos dois saldos. Se você já lançou pelo espelho, use o histórico para conferir.",
+  entry: "Soma a quantidade somente ao saldo físico. Se você já lançou pelo espelho, use o histórico para conferir.",
   "physical-count": "Define o saldo físico final para a data informada. Zero confirma que o físico está vazio.",
   withdrawal: "Subtrai a quantidade do saldo físico.",
   "system-count": "Define o saldo sistêmico final para a data informada.",
@@ -1287,7 +1333,7 @@ function MovementPreview({ mode, item, amount }) {
   const quantity = Number(amount);
   const isCount = mode.endsWith("count");
   const fields = mode === "entry"
-    ? [["Sistêmico", item.system], ["Físico", item.physical]]
+    ? [["Físico", item.physical]]
     : ["physical-count", "withdrawal"].includes(mode)
       ? [["Físico", item.physical]]
       : [["Sistêmico", item.system]];
@@ -1391,7 +1437,7 @@ function RelatedModules({ group, current, canOpen, navigate, showMenu }) {
     </details>
   );
 }
-function LegacyModule({ name }) {
+function LegacyModule({ name, latest }) {
   const frame = useRef(null);
   const [height, setHeight] = useState(900),
     [ready, setReady] = useState(false);
@@ -1421,12 +1467,12 @@ function LegacyModule({ name }) {
         key={name}
         title={modules[name][0]}
         src={
-          "/operacao/?embed=1&view=" + name
+          "/operacao/?embed=1&view=" + name + (latest ? "&latest=1" : "")
         }
         style={{ height }}
         onLoad={() => setReady(true)}
       />
-      <a className="module-external" href={"/operacao/?view=" + name}>
+      <a className="module-external" href={"/operacao/?view=" + name + (latest ? "&latest=1" : "")}>
         Abrir módulo em tela inteira
         <ArrowUpRight size={14} />
       </a>

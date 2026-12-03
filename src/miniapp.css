@@ -90,6 +90,48 @@ html {
   line-height: 1.6;
   margin-top: 7px;
 }
+.mini-workday {
+  margin: 0 0 22px;
+}
+.mini-workday h2 {
+  margin: 0 0 9px;
+  font-size: 15px;
+}
+.mini-workday-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.mini-workday-grid > * {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid #d8e2ed;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--accent-dark);
+  text-align: left;
+}
+.mini-workday-grid button:hover {
+  background: var(--tint);
+}
+.mini-workday-grid strong,
+.mini-workday-grid small {
+  display: block;
+  line-height: 1.4;
+}
+.mini-workday-grid small {
+  color: #495e72;
+  margin-top: 2px;
+}
+@media (max-width: 700px) {
+  .mini-workday-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .miniapp-root .primary,
 .miniapp-root .subtle-button {
   min-height: 46px;
