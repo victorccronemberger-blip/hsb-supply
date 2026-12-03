@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planReceipts } from "./public/receipt-rules.js";
+import { invoiceReceived, planReceipts, receiptKey, validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
 
 const at = "2026-11-28T12:00:00.000Z";
 const item = () => ({
@@ -20,6 +20,22 @@ const receipt = (confirmed, day = "2026-11-26") => ({
   file: "fixture.xlsx",
   name: "Material",
   requested: 100,
+});
+test("quantidades de notas são verificadas por material e preservam a origem", () => {
+  const invoiceLines = [{ number: "000123", expected: 0.1, confirmed: 0.1 }, { number: "000124 / S2", expected: 0.2, confirmed: 0.2 }];
+  const refs = ["000123", "000124 / S2"];
+  const row = { ...receipt(0.3), requested: 0.3, invoiceLines };
+  assert.equal(invoiceReceived(invoiceLines), 0.3);
+  assert.equal(validConferenceNotes(refs), true);
+  assert.equal(validConferenceNotes([...refs, "000123"]), false);
+  assert.equal(validReceiptInvoices(row, "invoice", new Set(refs)), true);
+  assert.equal(validReceiptInvoices({ ...row, confirmed: 0.2 }, "invoice", new Set(refs)), false);
+  assert.equal(validReceiptInvoices(row, "invoice", new Set(refs.slice(0, 1))), false);
+  assert.equal(validReceiptInvoices({ ...row, requested: 0.5 }, "mixed", new Set(refs)), true);
+  assert.equal(validReceiptInvoices({ ...row, requested: 0.5, invoiceOnly: true }, "mixed", new Set(refs)), false);
+  assert.equal(validReceiptInvoices({ ...row, invoiceOnly: true }, "mixed", new Set(refs)), true);
+  assert.equal(validReceiptInvoices(row, "mirror", new Set(refs)), false);
+  assert.notEqual(receiptKey(row), receiptKey({ ...row, invoiceLines: [{ ...invoiceLines[0], number: refs[1] }] }));
 });
 test("duas manobras no mesmo dia são entradas independentes", () => {
   const state = { items: [item()], receipts: [] };

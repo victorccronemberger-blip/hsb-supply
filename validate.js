@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
 const seed = JSON.parse(
   readFileSync(new URL("./private/initial.json", import.meta.url)),
 );
@@ -110,6 +111,10 @@ export function validBackup(v, pdfCatalog = []) {
           ["saldo", "requested", "confirmed"].every((k) => q(r[k])) &&
           ts(r.loaded) &&
           (r.conference === undefined || r.conference === true) &&
+          (r.receivingMode === undefined || (r.conference === true && validReceiptInvoices(r, r.receivingMode))) &&
+          (r.invoiceLines === undefined || (r.receivingMode !== undefined && Array.isArray(r.invoiceLines))) &&
+          (r.invoiceOnly === undefined || r.receivingMode === "mixed") &&
+          (r.conferenceNotes === undefined || (r.receivingMode !== undefined && validConferenceNotes(r.conferenceNotes))) &&
           (r.workbook === undefined || (r.conference === true && typeof r.workbook === "string" && /^[a-f0-9]{64}$/.test(r.workbook))) &&
           (r.afterPhysicalCount === undefined ||
             (r.afterPhysicalCount === true && r.conference === true)) &&

@@ -263,7 +263,8 @@ function kpi(label, val, desc, kind = "") {
 function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
-const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay } = window.hsbReceiptRules;
+const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay,
+  receivingModes, invoiceReference, validConferenceNotes, invoiceQuantity, invoiceSum, invoiceReceived } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
   let active = new Map();
@@ -1069,6 +1070,7 @@ let conferenceStatus = "", conferenceLoading = false,
   conferenceFilter = "todos",
   conferenceStatusFilter = "todos",
   conferenceQuery = "";
+let conferenceMode = "mirror", conferenceInvoiceFilter = "";
 const conferenceKey =
   "cyara:conference:v2:" + String(window.hsbBoot.account?.user?.id || "bootstrap");
 try {
@@ -1080,7 +1082,7 @@ try {
 } catch {}
 let conferenceDrafts = [], conferenceDraftTimer, conferenceCloudMessage = "";
 let conferenceDraftQueue = Promise.resolve();
-const conferenceEvent = (draft) => draft.recs[0]?.event || "principal";
+const conferenceEvent = (draft) => draft.event || draft.recs[0]?.event || "principal";
 const draftWasRegistered = (day, event) => state.receipts.some((row) =>
   row.conference && row.day === day && (row.event || "principal") === event);
 function conferenceStore(sync = true) {
@@ -1135,12 +1137,12 @@ function persistConferenceDraft(draft = conferenceDraft) {
   clearTimeout(conferenceDraftTimer);
   conferenceDraftQueue = conferenceDraftQueue.then(async () => {
     if (!draft || !draft.cloudDirty || conferenceBlockReason(draft)) return true;
-    const { date, file, recs } = draft;
+    const { date, file, recs, mode = "mirror", notes = [] } = draft;
     const event = conferenceEvent(draft);
     draft.cloudDirty = false;
     try {
       const saved = await conferenceDraftApi(null, {
-        day: date, event, version: draft.cloudVersion || 0, draft: { date, file, recs },
+        day: date, event, version: draft.cloudVersion || 0, draft: { date, file, recs, mode, notes },
       });
       draft.cloudVersion = saved.version;
       const row = { day: date, event, file, version: saved.version, updatedAt: saved.updatedAt,
@@ -1177,6 +1179,8 @@ async function resumeConferenceDraft(selection) {
     await refreshMirrorAttention();
     if (current !== "conference") return;
     conferenceDraft = { ...result.draft, cloudVersion: result.version };
+    conferenceMode = conferenceDraft.mode || "mirror";
+    conferenceInvoiceFilter = "";
     receiptEvent = event;
     conferenceFilter = conferenceStatusFilter = "todos";
     conferenceQuery = "";
@@ -1407,22 +1411,36 @@ function conferenceCategory(r) {
   return "outros";
 }
 function conferenceNextPending() {
-  const pending = visibleConferenceRows().find((row) => row.confirmed === null);
+  const pending = visibleConferenceRows().find((row) => conferenceVisibleQuantity(row) === null);
   if (!pending) {
     $("conference-next-message").textContent = "Nenhum pendente nesta seleção. Altere os filtros para ver outros itens.";
     return;
   }
   $("conference-next-message").textContent = "";
-  const input = document.querySelector(
-    `[data-conference-code="${CSS.escape(pending.code)}"] input[type=number]`,
-  );
+  const line = document.querySelector(`[data-conference-code="${CSS.escape(pending.code)}"]`);
+  const input = [...(line?.querySelectorAll("[data-invoice-received]") ?? [])].find((field) => !field.value) ??
+    line?.querySelector('input[type=number]');
   input?.scrollIntoView({ block: "center" });
   input?.focus({ preventScroll: true });
 }
+function conferenceVisibleQuantity(row) {
+  const invoice = row.invoiceLines?.find((line) => line.number === conferenceInvoiceFilter);
+  return invoice ? invoice.confirmed : row.confirmed;
+}
+function conferenceStatusLabel(row) {
+  const quantity = conferenceVisibleQuantity(row);
+  return quantity === null ? "Pendente" : quantity === 0 ? "Faltou" : "Recebido";
+}
+function conferenceSourceLabel(row) {
+  if (conferenceDraft.mode === "invoice" || row.invoiceOnly) return "Só na nota fiscal";
+  if (row.invoiceLines?.length) return "Espelho e nota fiscal";
+  return "Só no espelho";
+}
 function matchesConferenceStatus(row) {
+  const qty = conferenceVisibleQuantity(row);
   return conferenceStatusFilter === "todos" ||
-    (conferenceStatusFilter === "pendentes" && row.confirmed === null) ||
-    (conferenceStatusFilter === "faltas" && row.confirmed === 0) ||
+    (conferenceStatusFilter === "pendentes" && qty === null) ||
+    (conferenceStatusFilter === "faltas" && qty === 0) ||
     (conferenceStatusFilter === "attention" && attentionIndex().has(row.code));
 }
 function visibleConferenceRows() {
@@ -1432,6 +1450,8 @@ function visibleConferenceRows() {
     (r) =>
       (conferenceFilter === "todos" ||
         conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
+      (!conferenceInvoiceFilter || (conferenceInvoiceFilter === "unlinked" ? !r.invoiceLines?.length :
+        r.invoiceLines?.some((line) => line.number === conferenceInvoiceFilter))) &&
       (!q || (q.startsWith("cod:") ? r.code === q.slice(4).trim() : norm(r.code + " " + r.name).includes(q))),
   );
 }
@@ -1455,16 +1475,234 @@ function conferenceRows() {
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
   const tracked = attentionMatches(conferenceDraft.recs);
   const index = attentionIndex();
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)}</p>${attentionBanner(tracked, true)}${conferenceSummary(done, readOnly)}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)} · ${receivingModes[conferenceDraft.mode || "mirror"]}</p>${conferenceInvoicePanel(readOnly)}${attentionBanner(tracked, true)}${conferenceDraft.recs.length ? conferenceSummary(done, readOnly) : ""}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
 <option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label></div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${r.confirmed === null ? "Pendente" : r.confirmed === 0 ? "Faltou" : "Recebido"}</span><strong>${esc(r.name)}</strong><small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div><div class="conference-inputs"><label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${esc(r.code)}" ${readOnly ? "disabled" : ""} value="${r.confirmed === null ? "" : esc(r.confirmed)}" onchange="conferenceSet('${esc(r.code)}',this.value)"></label><label class="conference-missing"><input type="checkbox" ${readOnly ? "disabled" : ""} ${r.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${esc(r.code)}',this.checked)"> Faltou</label></div></article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "<p>Para registrar outro recebimento, confira o aviso e use Trocar espelho.</p>" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+}
+function conferenceInvoiceOptions(notes, selected = "") {
+  return notes.map((note) => `<option value="${esc(note)}" ${note === selected ? "selected" : ""}>NF ${esc(note)}</option>`).join("");
+}
+function conferenceInvoiceFilterControl() {
+  const notes = conferenceDraft.notes ?? [];
+  if (!notes.length) return "";
+  return `<label>Documento<select aria-label="Conferir por documento" onchange="conferenceInvoiceFilter=this.value;conferenceRefresh()">
+    <option value="">Todos os itens</option>${conferenceDraft.mode === "mixed" ? `<option value="unlinked" ${conferenceInvoiceFilter === "unlinked" ? "selected" : ""}>Espelho sem NF vinculada</option>` : ""}
+    ${conferenceInvoiceOptions(notes, conferenceInvoiceFilter)}</select></label>`;
+}
+function conferenceInvoicePanel(readOnly) {
+  if (!conferenceDraft.mode || conferenceDraft.mode === "mirror") {
+    return readOnly ? "" : '<button class="btn" type="button" onclick="enableConferenceInvoices()">Incluir notas fiscais neste espelho</button>';
+  }
+  const notes = conferenceDraft.notes ?? [];
+  const counts = new Map();
+  for (const row of conferenceDraft.recs) {
+    for (const line of row.invoiceLines ?? []) counts.set(line.number, (counts.get(line.number) ?? 0) + 1);
+  }
+  return `<section class="conference-invoices" aria-label="Notas fiscais da manobra"><h3>Notas fiscais</h3>
+    ${!readOnly ? `<form class="invoice-inline" onsubmit="addConferenceInvoice(event)"><label>Número ou referência da NF<input id="conference-invoice-reference" maxlength="36" required placeholder="Ex.: 001234 / S2"></label>
+      <button type="submit" class="btn">Adicionar NF</button></form>` : ""}
+    ${notes.length ? `<ul class="invoice-tags">${notes.map((note, index) => {
+      const count = counts.get(note) ?? 0;
+      return `<li><span><strong>NF ${esc(note)}</strong> · ${count ? `${count} item(ns)` : "Aguardando vínculo"}</span>
+        ${!readOnly && !count ? `<button type="button" class="btn" onclick="removeConferenceInvoice(${index})" aria-label="Remover NF ${esc(note)}">Remover</button>` : ""}</li>`;
+    }).join("")}</ul>` : ""}
+    ${!readOnly && notes.length ? `${conferenceDraft.mode === "mixed" ? '<details data-invoice-item-picker><summary>Adicionar item de uma NF</summary>' : ""}<form class="invoice-inline invoice-new-item" onsubmit="addConferenceInvoiceItem(event)">
+      <label>Nota do item<select name="invoice" required>${conferenceInvoiceOptions(notes, conferenceInvoiceFilter)}</select></label>
+      <label>Buscar material<input id="conference-invoice-material" type="search" autocomplete="off" placeholder="Código ou descrição" oninput="searchConferenceInvoiceMaterial(this.value)"></label>
+      <div id="conference-invoice-results" aria-live="polite"></div><p id="conference-invoice-chosen" role="status"></p>
+      <label>Quantidade declarada na NF<input name="expected" type="number" min="0" step="any" inputmode="decimal" required></label>
+      <button type="submit" id="conference-invoice-add-item" class="btn primary" disabled>Adicionar item à nota</button>
+    </form>${conferenceDraft.mode === "mixed" ? "</details>" : ""}` : ""}
+  </section>`;
+}
+function conferenceRowInputs(row, readOnly) {
+  const verify = readOnly ? "disabled" : "";
+  const code = esc(row.code);
+  const lines = row.invoiceLines ?? [];
+  const outstanding = (conferenceDraft.notes ?? []).filter((note) => !lines.some((line) => line.number === note));
+  const mismatch = conferenceInvoiceMismatch(row);
+  const allocation = row.invoiceLines?.length ? `<p data-invoice-total>${conferenceInvoiceTotal(row)}</p>
+    <p data-invoice-mismatch class="attention-alert" ${mismatch ? "" : "hidden"}>${mismatch}</p>
+    ${lines.map((line, index) => (!conferenceInvoiceFilter || conferenceInvoiceFilter === line.number) ? `<div class="invoice-line">
+      <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
+      <label>Recebido na NF<input data-invoice-received="${index}" aria-label="Recebido ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.confirmed ?? ""}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.value)"></label></div>
+      <label class="conference-missing"><input data-invoice-missing="${index}" type="checkbox" ${verify} ${line.confirmed === 0 ? "checked" : ""} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.checked?'0':'')"> Faltou nesta NF</label>
+      ${!readOnly ? `<button type="button" class="btn" onclick="unlinkConferenceInvoice('${code}',${index})">Desvincular NF ${esc(line.number)}</button>` : ""}</div>` : "").join("")}` :
+    `<label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${code}" ${verify} value="${row.confirmed ?? ""}" onchange="conferenceSet('${code}',this.value)"></label>
+    <label class="conference-missing"><input type="checkbox" ${verify} ${row.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${code}',this.checked)"> Faltou</label>`;
+  return `<div class="conference-inputs">${allocation}${!readOnly && outstanding.length && conferenceDraft.mode === "mixed" ?
+    `<details class="conference-item-links" data-conference-details="invoice"><summary>Vincular NF ao item</summary><form class="invoice-inline" onsubmit="linkConferenceInvoice(event,'${code}')">
+      <label>Nota fiscal<select name="invoice" required>${conferenceInvoiceOptions(outstanding)}</select></label>
+      <label>Quantidade declarada na NF<input name="expected" type="number" min="0" step="any" inputmode="decimal" required value="${!lines.length ? row.requested ?? "" : ""}"></label>
+      <button type="submit" class="btn">Vincular NF</button></form></details>` : ""}</div>`;
+}
+function conferenceInvoiceTotal(row) {
+  return `${fmt(row.confirmed)} recebidos no total · ${row.invoiceLines.filter((line) => line.confirmed !== null).length}/${row.invoiceLines.length} notas conferidas`;
+}
+function conferenceInvoiceMismatch(row) {
+  const expected = invoiceSum(row.invoiceLines ?? [], "expected");
+  return conferenceDraft.mode === "mixed" && !row.invoiceOnly && row.requested !== null && expected !== row.requested ?
+    `Espelho solicita ${fmt(row.requested)} · Notas declaram ${fmt(expected)}` : "";
+}
+let conferenceInvoiceMaterial = "";
+function setConferenceMode(mode) {
+  if (conferenceDraft || conferenceSaving || conferenceFinishPending || !Object.hasOwn(receivingModes, mode)) return;
+  conferenceMode = mode;
+  render();
+}
+function startInvoiceConference(event) {
+  event.preventDefault();
+  if (conferenceDraft || conferenceSaving || conferenceFinishPending) return;
+  const date = $("conference-invoice-day").value;
+  const origin = $("receipt-event").value.trim() || "principal";
+  if (!validDay(date) || !/^[A-Za-z0-9_-]{1,40}$/.test(origin)) return conferenceMessage("Confira a data e o identificador desta manobra.");
+  if (receiptBeforeReset(date) || draftWasRegistered(date, origin) || conferenceDrafts.some((row) => row.day === date && row.event === origin)) {
+    return conferenceMessage("Já existe uma manobra com essa referência, ou a data é anterior à base atual. Confira o histórico e os rascunhos.");
+  }
+  conferenceDraft = { date, event: origin, file: "Conferência por nota fiscal", mode: "invoice", notes: [], recs: [] };
+  conferenceInvoiceFilter = conferenceQuery = "";
+  conferenceFilter = conferenceStatusFilter = "todos";
+  conferenceStore();
+  conferenceMessage("Digite a primeira NF e adicione os materiais dela.");
+  render();
+}
+async function detachConferenceDraft() {
+  if (!conferenceDraft || conferenceLoading || conferenceSaving || conferenceFinishPending || conferenceBlockReason(conferenceDraft)) return;
+  if (!(await persistConferenceDraft())) return;
+  conferenceDraft = null;
+  conferenceStore(false);
+  conferenceMode = "mirror";
+  conferenceInvoiceFilter = conferenceQuery = "";
+  conferenceMessage("Rascunho guardado. Escolha a origem para abrir outra manobra.");
+  render();
+}
+function enableConferenceInvoices() {
+  if (conferenceSaving || conferenceFinishPending) return;
+  conferenceDraft.mode = "mixed";
+  conferenceDraft.notes = [];
+  conferenceStore();
+  conferenceRefresh();
+}
+function addConferenceInvoice(event) {
+  event.preventDefault();
+  if (conferenceSaving || conferenceFinishPending) return;
+  const number = invoiceReference($("conference-invoice-reference").value);
+  const notes = [...(conferenceDraft.notes ?? []), number];
+  if (!validConferenceNotes(notes)) return conferenceMessage("Digite uma referência de NF válida que ainda não esteja na lista.");
+  conferenceDraft.notes = notes;
+  conferenceStore();
+  conferenceRefresh();
+  $("conference-invoice-reference")?.focus();
+  conferenceMessage(`NF ${number} adicionada.`);
+}
+function removeConferenceInvoice(index) {
+  if (conferenceSaving || conferenceFinishPending) return;
+  const number = conferenceDraft.notes[index];
+  if (!number || conferenceDraft.recs.some((row) => row.invoiceLines?.some((line) => line.number === number))) return;
+  conferenceDraft.notes.splice(index, 1);
+  if (conferenceInvoiceFilter === number) conferenceInvoiceFilter = "";
+  conferenceStore();
+  conferenceRefresh();
+}
+function saveInvoiceLines(row, lines) {
+  const amount = invoiceSum(lines, "expected"), received = invoiceReceived(lines);
+  if (!invoiceQuantity(amount) || (received !== null && !invoiceQuantity(received))) {
+    conferenceMessage("A soma das notas excede a quantidade aceita.");
+    return false;
+  }
+  row.invoiceLines = lines;
+  row.confirmed = received;
+  if (conferenceDraft.mode === "invoice" || row.invoiceOnly) row.requested = amount;
+  return true;
+}
+function linkConferenceInvoice(event, code) {
+  event.preventDefault();
+  if (conferenceSaving || conferenceFinishPending) return;
+  const form = new FormData(event.target), number = form.get("invoice"), expected = asNum(form.get("expected"));
+  const row = conferenceDraft.recs.find((item) => item.code === code);
+  const lines = row?.invoiceLines ?? [];
+  if (!row || !conferenceDraft.notes.includes(number) || lines.some((line) => line.number === number) || lines.length >= 100 || !invoiceQuantity(expected))
+    return conferenceMessage("Selecione a NF e informe a quantidade declarada.");
+  if (!lines.length && row.confirmed !== null && !confirm(`Vincular as ${fmt(row.confirmed)} unidades já conferidas à NF ${number}?`)) return;
+  if (!saveInvoiceLines(row, [...lines, { number, expected, confirmed: lines.length ? null : row.confirmed }])) return;
+  conferenceStore();
+  conferenceRefresh();
+}
+function searchConferenceInvoiceMaterial(value) {
+  const query = norm(value.trim());
+  conferenceInvoiceMaterial = "";
+  $("conference-invoice-chosen").textContent = "";
+  $("conference-invoice-add-item").disabled = true;
+  const found = query ? state.items.filter((item) => item.code.startsWith(query) || norm(item.name).includes(query))
+    .sort((a, b) => Number(b.code === query) - Number(a.code === query)).slice(0, 8) : [];
+  $("conference-invoice-results").innerHTML = found.map((item) => `<button type="button" class="btn" onclick="chooseConferenceInvoiceMaterial('${esc(item.code)}')">${esc(item.code)} · ${esc(item.name)}</button>`).join("");
+}
+function chooseConferenceInvoiceMaterial(code) {
+  const item = map.get(code);
+  if (!item) return;
+  conferenceInvoiceMaterial = code;
+  $("conference-invoice-material").value = code;
+  $("conference-invoice-results").replaceChildren();
+  $("conference-invoice-chosen").textContent = code + " · " + item.name;
+  $("conference-invoice-add-item").disabled = false;
+}
+function addConferenceInvoiceItem(event) {
+  event.preventDefault();
+  if (conferenceSaving || conferenceFinishPending) return;
+  const item = map.get(conferenceInvoiceMaterial), form = new FormData(event.target);
+  const number = form.get("invoice"), expected = asNum(form.get("expected"));
+  if (!item || !conferenceDraft.notes.includes(number) || !invoiceQuantity(expected)) return conferenceMessage("Escolha o material, a NF e a quantidade declarada.");
+  const existing = conferenceDraft.recs.find((row) => row.code === item.code);
+  const row = existing ?? { day: conferenceDraft.date, event: conferenceEvent(conferenceDraft), file: conferenceDraft.file, code: item.code,
+    name: item.name, segment: item.segment || "", location: "", unit: "", ofr: "", index: "", saldo: null, loaded: null, conference: true,
+    ...(conferenceDraft.mode === "mixed" ? { invoiceOnly: true } : {}) };
+  const lines = row.invoiceLines ?? [];
+  if (lines.some((line) => line.number === number)) return conferenceMessage("Este material já está nessa NF. Edite a linha existente.");
+  const prior = !lines.length ? row.confirmed ?? null : null;
+  if (prior !== null && !confirm(`Vincular as ${fmt(prior)} unidades já conferidas à NF ${number}?`)) return;
+  if (lines.length >= 100 || !saveInvoiceLines(row, [...lines, { number, expected, confirmed: prior }])) return;
+  if (!existing) conferenceDraft.recs.push(row);
+  conferenceInvoiceFilter = number;
+  conferenceStore();
+  conferenceRefresh();
+  $("conference-content").querySelector("[data-invoice-item-picker]")?.setAttribute("open", "");
+  conferenceMessage(`Material ${row.code} adicionado à NF ${number}.`);
+}
+function editConferenceInvoiceLine(code, index, field, value) {
+  if (conferenceSaving || conferenceFinishPending) return conferenceRefresh();
+  const row = conferenceDraft.recs.find((item) => item.code === code);
+  const line = row?.invoiceLines?.[index];
+  const amount = asNum(value);
+  const pending = field === "confirmed" && value === "";
+  if (!line || !["expected", "confirmed"].includes(field) || (!pending && !invoiceQuantity(amount))) {
+    conferenceMessage("Informe uma quantidade válida, com até seis casas decimais.");
+    return conferenceRefresh();
+  }
+  if (!saveInvoiceLines(row, row.invoiceLines.map((item, i) => i === index ? { ...item, [field]: pending ? null : amount } : item))) return conferenceRefresh();
+  conferenceStore();
+  conferenceUpdateProgress(code);
+}
+function unlinkConferenceInvoice(code, index) {
+  if (conferenceSaving || conferenceFinishPending) return;
+  const row = conferenceDraft.recs.find((item) => item.code === code);
+  const line = row?.invoiceLines?.[index];
+  if (!line || !confirm(`Desvincular o código ${code} da NF ${line.number}?`)) return;
+  const lines = row.invoiceLines.filter((_, i) => i !== index);
+  if (lines.length) saveInvoiceLines(row, lines);
+  else if (conferenceDraft.mode === "invoice" || row.invoiceOnly) conferenceDraft.recs = conferenceDraft.recs.filter((item) => item !== row);
+  else {
+    delete row.invoiceLines;
+    row.confirmed = line.confirmed;
+  }
+  conferenceStore();
+  conferenceRefresh();
 }
 function conferenceMaterialLinks(code) {
   if (!map.has(code)) return "";
-  return `<details class="conference-item-links"><summary>Opções do material</summary><div class="actions">
+  return `<details class="conference-item-links" data-conference-details="material"><summary>Opções do material</summary><div class="actions">
     <a class="btn operation-context-link" target="_top" href="${materialLink("item/" + code, { from: "conference" })}">Ver material</a>
     <a class="btn operation-context-link" target="_top" href="${materialLink("module/attention", { code, from: "conference" })}">Atenção</a>
     ${hasAccess("inventory.write") ? `<a class="btn operation-context-link" target="_top" href="${materialLink("module/stocktake", { code, from: "conference" })}">Contar no inventário</a>` : ""}
@@ -1475,10 +1713,10 @@ function conferenceRefresh(keepFocus = false) {
   const field = container.querySelector(".conference-filter input[type=search]");
   const pos = field?.selectionStart;
   const expanded = [...container.querySelectorAll(".conference-item-links[open]")]
-    .map((item) => item.closest("[data-conference-code]").dataset.conferenceCode);
+    .map((item) => [item.closest("[data-conference-code]").dataset.conferenceCode, item.dataset.conferenceDetails]);
   container.innerHTML = conferenceRows();
-  for (const code of expanded) {
-    container.querySelector(`[data-conference-code="${CSS.escape(code)}"] .conference-item-links`)?.setAttribute("open", "");
+  for (const [code, type] of expanded) {
+    container.querySelector(`[data-conference-code="${CSS.escape(code)}"] [data-conference-details="${CSS.escape(type)}"]`)?.setAttribute("open", "");
   }
   if (keepFocus) {
     const next = container.querySelector(
@@ -1526,7 +1764,16 @@ function conferenceUpdateProgress(code) {
       current.querySelector(".conference-list").textContent = "Nenhum item neste filtro.";
     return;
   }
-  row.querySelector(".conference-item-status").textContent = item.confirmed === null ? "Pendente" : item.confirmed === 0 ? "Faltou" : "Recebido";
+  row.querySelector(".conference-item-status").textContent = conferenceStatusLabel(item);
+  if (item.invoiceLines?.length) {
+    row.querySelector("[data-invoice-total]").textContent = conferenceInvoiceTotal(item);
+    const mismatch = row.querySelector("[data-invoice-mismatch]");
+    mismatch.textContent = conferenceInvoiceMismatch(item);
+    mismatch.hidden = !mismatch.textContent;
+    for (const field of row.querySelectorAll("[data-invoice-received]")) field.value = item.invoiceLines[field.dataset.invoiceReceived].confirmed ?? "";
+    for (const field of row.querySelectorAll("[data-invoice-missing]")) field.checked = item.invoiceLines[field.dataset.invoiceMissing].confirmed === 0;
+    return;
+  }
   row.querySelector("input[type=checkbox]").checked = item.confirmed === 0;
   row.querySelector("input[type=number]").value = item.confirmed ?? "";
 }
@@ -1549,6 +1796,8 @@ async function conferenceLoad(input) {
     if (!conferenceBlockReason(data) && conferenceDrafts.some((row) => row.day === data.date && row.event === event))
       throw Error("Há um rascunho para esta manobra. Retome-o abaixo ou escolha outro identificador.");
     data.recs = data.recs.map((r) => ({ ...r, confirmed: null, conference: true }));
+    data.mode = conferenceMode === "mixed" || conferenceDraft?.mode === "mixed" ? "mixed" : "mirror";
+    data.notes = [];
     let originalPending = false;
     if (!conferenceBlockReason(data)) {
       conferenceMessage("Guardando o espelho original para gerar a planilha…");
@@ -1562,6 +1811,7 @@ async function conferenceLoad(input) {
     }
     if (current !== "conference") return;
     conferenceDraft = data;
+    conferenceInvoiceFilter = "";
     conferenceStore();
     conferenceFilter = "todos";
     conferenceStatusFilter = "todos";
@@ -1620,7 +1870,7 @@ async function confirmConferenceFinish(payload) {
 async function conferenceFinish() {
   if (conferenceSaving || failed || dirty) return;
   let payload = conferenceFinishPending;
-  if (!payload && (!conferenceDraft || conferenceDraft.recs.some((row) => row.confirmed === null))) {
+  if (!payload && (!conferenceDraft?.recs.length || conferenceDraft.recs.some((row) => row.confirmed === null))) {
     conferenceMessage("Confira todos os itens antes de finalizar.");
     return;
   }
@@ -1678,13 +1928,18 @@ function savedConferences() {
     if (!row.conference || !row.loaded) continue;
     const event = row.event || "principal";
     const key = JSON.stringify([row.day, event, row.loaded]);
-    if (!reports.has(key)) reports.set(key, { date: row.day, file: row.file, event, recs: [], saved: true });
-    reports.get(key).recs.push(row);
+    if (!reports.has(key)) reports.set(key, { date: row.day, file: row.file, event, mode: row.receivingMode, notes: [], recs: [], saved: true });
+    const report = reports.get(key);
+    if (row.conferenceNotes?.length) report.notes = row.conferenceNotes;
+    report.recs.push(row);
   }
   return [...reports.values()].sort((a, b) => b.recs[0].loaded.localeCompare(a.recs[0].loaded));
 }
 function latestConference() {
   return savedConferences()[0];
+}
+function chosenConference() {
+  return conferenceReportRef ? savedConferences().find((item) => conferenceReportKey(item) === conferenceReportRef) : latestConference();
 }
 function conferenceReport() {
   const reports = savedConferences();
@@ -1704,13 +1959,15 @@ function conferenceReport() {
   const basis = { system: "saldo sistêmico", physical: "saldo físico conferido",
     recent: "saldo mais recente disponível por material" }[state.settings.base];
   return `<section class="panel conference-report"><h2>${reports.length > 1 ? "Resultado da conferência" : "Resultado da última conferência"}</h2>${reports.length > 1 ? selector : ""}
-    <p>${esc(report.file)} · ${br(report.date)} · ${esc(report.event)}</p>
+    <p>${esc(report.file)} · ${br(report.date)} · ${esc(report.event)}${report.mode ? " · " + receivingModes[report.mode] : ""}</p>
+    ${report.notes.length ? `<p>Notas registradas · ${report.notes.map((number) => "NF " + esc(number)).join(" · ")}</p>` : ""}
     <div class="conference-summary"><span><strong>${total}</strong> itens conferidos</span>
     <span><strong>${total - missing - partial}</strong> recebidos sem falta registrada</span>
     <span><strong>${partial}</strong> parciais</span><span><strong>${missing}</strong> faltaram</span>
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <p>Base da lista crítica: ${basis}.</p>
-    <div class="actions"><button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>
+    <div class="actions">${report.mode !== "invoice" ? '<button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>' : ""}
+    ${report.notes.length ? '<button class="btn" onclick="exportConferenceInvoices()">Baixar conferência por NF</button>' : ""}
     <button class="btn" onclick="openConferenceNS(${selected})">Revisar relatório NS</button>
     <button class="btn" onclick="openConferenceNS(${selected});emailCopy('body')">Copiar NS</button>
     <button class="btn" onclick="openConferenceNS(${selected});emailDownload()">Baixar NS</button>
@@ -1728,6 +1985,18 @@ function selectConferenceReport(index) {
   document.querySelector(".conference-report").outerHTML = conferenceReport();
   document.querySelector(".conference-report select")?.focus();
 }
+function exportConferenceInvoices() {
+  const report = chosenConference();
+  if (!report?.notes.length) return;
+  const rows = report.notes.flatMap((number) => {
+    const items = report.recs.flatMap((row) => (row.invoiceLines ?? []).filter((line) => line.number === number)
+      .map((line) => [number, row.code, row.name, line.expected, line.confirmed,
+        Number((line.confirmed - line.expected).toFixed(6)), line.confirmed < line.expected ? "Falta" : line.confirmed > line.expected ? "Sobra" : "Conferido"]));
+    return items.length ? items : [[number, null, null, null, null, null, "Sem item vinculado"]];
+  });
+  writeXlsx([{ name: "Conferência por NF", headers: ["Nota fiscal", "Código", "Descrição", "Declarado", "Recebido", "Diferença", "Situação"],
+    rows, widths: [24, 15, 55, 16, 16, 16, 24], statusColumn: 6 }], `Cyara_Notas_${report.date}_${report.event}`);
+}
 let retainedConferenceWorkbook = null;
 function keepConferenceWorkbook(draft, file) {
   retainedConferenceWorkbook = { date: draft.date, event: conferenceEvent(draft), file };
@@ -1741,7 +2010,7 @@ async function archiveConferenceWorkbook(file) {
   return (await response.json()).digest;
 }
 async function generateConferenceWorkbook(file) {
-  const report = conferenceReportRef ? savedConferences().find((item) => conferenceReportKey(item) === conferenceReportRef) : latestConference();
+  const report = chosenConference();
   const output = $("conference-workbook-status");
   const pick = $("conference-workbook-pick");
   const button = $("conference-workbook-generate");
@@ -1749,7 +2018,8 @@ async function generateConferenceWorkbook(file) {
   button.disabled = true;
   output.textContent = "Preparando a planilha preenchida…";
   try {
-    const workbook = report.recs[0]?.workbook;
+    const mirrorRows = report.recs.filter((row) => !row.invoiceOnly);
+    const workbook = mirrorRows.find((row) => row.workbook)?.workbook;
     const local = retainedConferenceWorkbook;
     if (!file && local?.date === report.date && local.event === report.event) file = local.file;
     if (!file && workbook) {
@@ -1767,7 +2037,7 @@ async function generateConferenceWorkbook(file) {
       if (hex !== workbook) throw Error("Este arquivo é diferente do espelho original usado na conferência.");
     }
     const source = await readManobra(file, report.event, true, true);
-    const rows = new Map(report.recs.map((row) => [row.code, row]));
+    const rows = new Map(mirrorRows.map((row) => [row.code, row]));
     if (source.date !== report.date || rows.size !== source.recs.length ||
         source.recs.some((row) => {
           const original = rows.get(row.code);
@@ -1786,7 +2056,7 @@ async function generateConferenceWorkbook(file) {
     }
     download(filled.blob, filled.name);
     pick.hidden = true;
-    output.textContent = `Planilha gerada com ${report.recs.length} quantidades conferidas.`;
+    output.textContent = `Planilha gerada com ${mirrorRows.length} quantidades conferidas.${mirrorRows.length < report.recs.length ? " Itens exclusivos das notas estão na conferência por NF." : ""}`;
   } catch (error) {
     pick.hidden = false;
     output.textContent = error.message || "Não foi possível gerar a planilha.";
@@ -1858,32 +2128,39 @@ function conferenceView() {
   recoverSavedConference();
   const archiveNotice = conferenceBlockReason(conferenceDraft);
   const title = conferenceDraft && receiptBeforeReset(conferenceDraft.date) ? "Consulta de espelho antigo" : "Consulta de manobra já registrada";
+  const manual = !conferenceDraft && conferenceMode === "invoice";
   return `<section class="panel conference-start">
     <h1 class="conference-title">Arquivos do dia</h1>
+    ${!conferenceDraft ? `<div class="actions conference-modes" aria-label="Origem da conferência">${Object.entries(receivingModes)
+      .map(([mode, label]) => `<button type="button" class="btn ${conferenceMode === mode ? "primary" : ""}" aria-pressed="${conferenceMode === mode}" onclick="setConferenceMode('${mode}')">${label}</button>`).join("")}</div>` : ""}
     <div class="conference-sources">
-      <section aria-label="Saldo físico">
+      ${manual ? `<form class="conference-invoices invoice-inline" onsubmit="startInvoiceConference(event)">
+        <label>Data da manobra<input id="conference-invoice-day" type="date" required value="${day()}" max="${day()}"></label>
+        <label>Identificador da manobra<input id="receipt-event" maxlength="40" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value"></label>
+        <button class="btn primary" type="submit">Abrir conferência por NF</button>
+      </form>` : conferenceDraft?.mode !== "invoice" ? `<section aria-label="Saldo físico">
         <label class="stock-file-action conference-upload native-upload">
-          ${stockFileLabel("sheet", conferenceDraft ? "Trocar espelho" : "Importar espelho do dia", "Excel · Saldo físico")}
+          ${stockFileLabel("sheet", conferenceDraft ? "Trocar espelho" : "Importar espelho do dia", conferenceMode === "mixed" ? "Excel · Vincule as NFs na checklist" : "Excel · Saldo físico")}
           <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)">
         </label>
-      </section>
+      </section>` : ""}
       ${stockPdfPanel(true)}
     </div>
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     ${conferenceFinishPending ? `<p>Envio em verificação · ${br(conferenceFinishPending.day)} · ${esc(conferenceFinishPending.event)}</p>
       <button type="button" class="btn primary" onclick="conferenceFinish()" ${conferenceSaving ? "disabled" : ""}>Verificar fechamento</button>` : ""}
-    <details><summary>Outra manobra do mesmo dia</summary>
+    ${!manual && conferenceDraft?.mode !== "invoice" ? `<details><summary>Outra manobra do mesmo dia</summary>
       <label for="receipt-event">Identificador da manobra</label>
       <input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" pattern="[A-Za-z0-9_-]+">
       <button type="button" class="btn" onclick="suggestConferenceEvent()">Sugerir próximo identificador</button>
-    </details>
+    </details>` : ""}
     <div id="conference-draft-picker" hidden><label>Rascunhos da sua conta
       <select id="conference-saved-drafts"></select></label>
       <div class="actions"><button type="button" class="btn" onclick="resumeConferenceDraft()">Retomar checklist</button>
       <button type="button" class="btn" onclick="removeConferenceDraft()">Excluir rascunho</button></div></div>
     <p id="conference-cloud-status" role="status">${esc(conferenceCloudMessage)}</p>
-    ${conferenceDraft && !archiveNotice ? '<button type="button" class="btn" onclick="persistConferenceDraft()">Salvar rascunho agora</button>' : ""}
+    ${conferenceDraft && !archiveNotice ? '<div class="actions"><button type="button" class="btn" onclick="persistConferenceDraft()">Salvar rascunho agora</button><button type="button" class="btn" onclick="detachConferenceDraft()">Guardar e abrir outra manobra</button></div>' : ""}
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
     ${conferenceDraft && !archiveNotice ? "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
@@ -3598,6 +3875,7 @@ let emailDraft = null,
   emailPartial = false,
   emailCounts = true;
 function emailNF(r) {
+  if (r.receivingMode) return r.invoiceReference ?? (r.invoiceLines ?? []).map((line) => line.number).join(" · ");
   let v = String(r.unit ?? "").trim();
   return /^\d{6,}$/.test(v)
     ? v.replace(/\B(?=(\d{3})+(?!\d))/g, ".")
@@ -3686,7 +3964,14 @@ async function emailLoad(f) {
 }
 function emailRows() {
   if (!emailDraft) return [];
-  let a = emailDraft.recs.filter(
+  const a = emailDraft.recs.flatMap((row) => {
+    if (!row.receivingMode) return [row];
+    const notes = row.invoiceLines ?? [];
+    const perNote = notes.map((line) => ({ ...row, requested: line.expected, confirmed: line.confirmed, invoiceReference: line.number, documentSource: "NF" }));
+    if (row.receivingMode === "invoice" || row.invoiceOnly) return perNote;
+    if (notes.length && (row.requested === null || row.requested === invoiceSum(notes, "expected"))) return perNote;
+    return [...perNote, { ...row, invoiceReference: "", documentSource: "Espelho" }];
+  }).filter(
     (r) =>
       emailOFR(r) === "Não atendido" ||
       (emailPartial && emailOFR(r) === "Parcialmente atendido"),
@@ -3696,6 +3981,12 @@ function emailRows() {
       Number(!!emailNF(b)) - Number(!!emailNF(a)) ||
       a.name.localeCompare(b.name, "pt-BR"),
   );
+}
+function emailColumns() {
+  return ["Código", "Descrição", "Nota Fiscal", ...(emailDraft.mode ? ["Origem"] : []), "OFR"];
+}
+function emailRowValues(row) {
+  return [row.code, row.name, emailNF(row), ...(emailDraft.mode ? [row.documentSource ?? "Espelho"] : []), emailOFR(row)];
 }
 function emailSelected() {
   if (!emailDraft) return [];
@@ -3729,7 +4020,8 @@ function emailBody() {
       }`,
     cell =
       "border:1px solid #777;padding:5px 7px;vertical-align:middle;font-family:Arial,sans-serif;font-size:12px;";
-  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #777"><thead><tr>${["Código", "Descrição", "Nota Fiscal", "OFR"].map((h) => `<th style="${cell}position:static;background:#f5f5f5;color:#c00000;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><td style="${cell}white-space:nowrap;text-align:center">${esc(r.code)}</td><td style="${cell}">${esc(r.name)}</td><td style="${cell}white-space:nowrap;text-align:center">${esc(emailNF(r))}</td><td style="${cell}white-space:nowrap;text-align:center">${esc(emailOFR(r))}</td></tr>`).join("") || `<tr><td colspan="4" style="${cell}">Nenhum item não atendido no espelho.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}</div>`;
+  const columns = emailColumns();
+  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #777"><thead><tr>${columns.map((h) => `<th style="${cell}position:static;background:#f5f5f5;color:#c00000;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${emailRowValues(r).map((value, index) => `<td style="${cell}${index === 1 ? "" : "text-align:center"}">${esc(value)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}" style="${cell}">Nenhum item não atendido.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}</div>`;
 }
 function emailPlain() {
   let sel = emailSelected(),
@@ -3740,10 +4032,8 @@ function emailPlain() {
     "Lista de materiais não atendidos" +
       (emailPartial ? " e parcialmente atendidos" : "") +
       ":",
-    "Código\tDescrição\tNota Fiscal\tOFR",
-    ...emailRows().map((r) =>
-      [r.code, r.name, emailNF(r), emailOFR(r)].join("\t"),
-    ),
+    emailColumns().join("\t"),
+    ...emailRows().map((r) => emailRowValues(r).join("\t")),
     "",
     "LISTA CRÍTICA URGENTE!",
     ...sel.filter((x) => x.priority === "urgent").map(line),

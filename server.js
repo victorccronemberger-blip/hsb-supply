@@ -6,7 +6,8 @@ import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { officialSloCatalog, validBackup } from "./validate.js";
-import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay } from "./public/receipt-rules.js";
+import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay,
+  validReceivingMode, validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
@@ -317,6 +318,7 @@ app.get("/health", (_, res) =>
     stocktakeReportVersion: 1,
     connectedWorkflowVersion: 2,
     receivingCommitVersion: 1,
+    receivingDocumentsVersion: 1,
   }),
 );
 app.use(
@@ -843,18 +845,24 @@ app.post("/api/conference-drafts", draftGuard, express.json({ limit: "8mb" }), (
   }
   const text = (value) => typeof value === "string" && value.length <= 1000;
   const qty = (value) => value === null || (Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER);
+  const mode = draft?.mode ?? "mirror";
+  const notes = draft?.notes ?? [];
+  if (!validReceivingMode(mode) || !validConferenceNotes(notes) || (mode === "mirror" && notes.length))
+    return res.status(422).json({ message: "Confira a origem da manobra e as referências de nota fiscal." });
+  const noteSet = new Set(notes);
   if (!draft || draft.date !== day || !text(draft.file) ||
-      !Array.isArray(draft.recs) || draft.recs.length < 1 || draft.recs.length > 10000 ||
+      !Array.isArray(draft.recs) || (mode !== "invoice" && !draft.recs.length) || draft.recs.length > 10000 ||
       draft.recs.some((row) => !row || row.day !== day || (row.event || "principal") !== event ||
         row.file !== draft.file || row.conference !== true || row.saldo !== null ||
         typeof row.code !== "string" || !/^\d{1,8}$/.test(row.code) || !qty(row.requested) || !qty(row.confirmed) ||
+        !validReceiptInvoices(row, mode, noteSet) ||
         (row.workbook !== undefined && (typeof row.workbook !== "string" || !workbookDigest.test(row.workbook))) ||
         !["name", "segment", "location", "unit", "ofr", "index"].every((key) => text(row[key]))) ||
       new Set(draft.recs.map((row) => row.code)).size !== draft.recs.length)
     return res.status(422).json({ message: "A checklist do rascunho contém dados inválidos." });
   const updatedAt = new Date().toISOString();
   const body = JSON.stringify({
-    date: day, file: draft.file, recs: draft.recs,
+    date: day, event, file: draft.file, mode, notes, recs: draft.recs,
     total: draft.recs.length, done: draft.recs.filter((row) => row.confirmed !== null).length,
   });
   if (version === 0 && db.prepare(`SELECT 1 FROM inventory,
@@ -917,8 +925,8 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
       throw conflict("A conferência desta manobra já foi registrada. Abra o resultado em Manobras concluídas.");
     const draft = savedConferenceDraft.get(owner, day, event);
     if (!draft || draft.version !== version) throw conflict("A checklist mudou. Retome a versão salva antes de finalizar.");
-    const { file, recs } = JSON.parse(draft.body);
-    if (recs.some((row) => row.confirmed === null)) throw conflict("Confira todos os itens antes de finalizar.");
+    const { file, recs, mode = "mirror", notes = [] } = JSON.parse(draft.body);
+    if (!recs.length || recs.some((row) => row.confirmed === null)) throw conflict("Inclua e confira todos os itens antes de finalizar.");
     const reviewed = new Map(attentionReviewed.map(({ code, at }) => [code, at]));
     const tracking = new Map((stock.attention ?? []).filter((item) => !item.done).map((item) => [item.code, item.at]));
     const freshAttention = recs.filter(({ code }) => tracking.has(code) && reviewed.get(code) !== tracking.get(code));
@@ -928,9 +936,12 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
     if (overlap.length) throw conflict("Há entrada manual na mesma data para itens da checklist. Revise as movimentações antes de concluir.", overlap);
     const confirmedCounts = new Map(afterCounts.map(({ code, at }) => [code, at]));
     const items = new Map(stock.items.map((item) => [item.code, item]));
-    const rows = recs.map((row) => {
+    const rows = recs.map((row, index) => {
       const item = items.get(row.code);
-      const { afterPhysicalCount: ignored, ...receipt } = row;
+      const receipt = { ...row, receivingMode: mode };
+      delete receipt.afterPhysicalCount;
+      delete receipt.conferenceNotes;
+      if (index === 0 && notes.length) receipt.conferenceNotes = notes;
       if (row.confirmed > 0 && physicalCountDay(item) === day) {
         if (!confirmedCounts.has(row.code) || confirmedCounts.get(row.code) !== (item.ft ?? null))
           throw conflict("O físico deste material foi contado. Atualize o estoque e confirme a ordem das operações.", [row.code]);
