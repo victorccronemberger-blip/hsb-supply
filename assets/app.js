@@ -651,12 +651,7 @@ function showModal(html) {
   $("modal").classList.add("open");
 }
 function edit(c, count = false) {
-  if (!hasAccess("inventory.write")) {
-    toast(
-      "Seu acesso permite consulta. Alterações de saldo não estão liberadas.",
-    );
-    return;
-  }
+  const writable = hasAccess("inventory.write");
   let x = map.get(c);
   if (!x) return;
   let d = derive(x),
@@ -678,7 +673,7 @@ function edit(c, count = false) {
       `<button class="btn" onclick="closeModal()">Fechar</button>`,
     ) +
       `<div class="notice info">Físico atual <strong>${fmt(x.f)}</strong> · Sistêmico atual <strong>${fmt(x.s)}</strong><br>Referência sistêmica ${br(x.sd)} · Registro físico ${time(x.ft)}</div>
-      <h2>${count ? "Contagem física" : "Movimentar saldo físico"}</h2>
+      ${writable ? `<h2>${count ? "Contagem física" : "Movimentar saldo físico"}</h2>
       <form id="item-movement"><div class="formgrid">
         ${count ? '<input type="hidden" name="mode" value="physical-count"><p>Informe o total contado para definir a nova posição física.</p>' :
           '<label>Operação<select name="mode"><option value="entry">Entrada (+)</option><option value="withdrawal">Saída (−)</option></select></label>'}
@@ -690,9 +685,10 @@ function edit(c, count = false) {
       <details><summary>Parâmetros do material</summary><form id="editform"><div class="formgrid">
         <label>Consumo semanal manual<input name="manual" type="number" min="0" step="any" placeholder="Estimado: ${fmt(number(x.cd30) ? x.cd30 * 7 : null)}" value="${number(x.manual) ? x.manual : ""}"></label>
         <label>Monitorar lista crítica<select name="monitor">${["Auto", "Sim", "Não"].map((m) => `<option ${x.monitor === m ? "selected" : ""}>${m}</option>`).join("")}</select></label>
-        <label>Meta atual<input readonly value="${fmt(d.target)}"></label></div><button class="btn" type="submit">Salvar parâmetros</button></form></details>
+        <label>Meta atual<input readonly value="${fmt(d.target)}"></label></div><button class="btn" type="submit">Salvar parâmetros</button></form></details>` : ""}
       <h2 style="margin-top:24px">Códigos relacionados · saldos individuais</h2>${table(["Código", "Descrição", "Relação", "Sistêmico / data", "Físico / data"], html)}<p class="muted">Alternativas e membros da família têm saldos individuais.</p>`,
   );
+  if (!writable) return;
   bindItemMovement(x);
   $("editform").onsubmit = async (e) => {
     e.preventDefault();
@@ -931,14 +927,25 @@ async function readManobra(file, event = "principal", conference = false, includ
         )
       : [],
     d = xml(await get(target)),
-    rs = new Map();
+    rs = new Map(),
+    ofrShared = new Set();
   for (let r of nodes(d, "row")) {
+    const line = Number(r.getAttribute("r"));
     let row = {};
     for (let c of nodes(r, "c")) {
       let key = c.getAttribute("r").match(/^[A-Z]+/)?.[0],
         t = c.getAttribute("t"),
         value = first(c, "v")?.textContent ?? null;
-      if (first(c, "f") && value === null) value = "!FORMULA_SEM_CACHE!";
+      const formula = first(c, "f");
+      if (key === "L" && formula) {
+        const expression = formula.textContent.replaceAll("$", "");
+        const sharedId = formula.getAttribute("t") === "shared" ? formula.getAttribute("si") : null;
+        const usesConfirmation = new RegExp(`\\bK${line}\\b`, "i").test(expression) &&
+          new RegExp(`\\bF${line}\\b`, "i").test(expression);
+        if (usesConfirmation && sharedId !== null) ofrShared.add(sharedId);
+        row.calculatedOfr = usesConfirmation || (sharedId !== null && ofrShared.has(sharedId));
+      }
+      if (formula && value === null) value = "!FORMULA_SEM_CACHE!";
       if (t === "s")
         value = value === null ? null : (ss[Number(value)] ?? "!ERRO_EXCEL!");
       else if (t === "inlineStr")
@@ -950,7 +957,7 @@ async function readManobra(file, event = "principal", conference = false, includ
         value = asNum(value) ?? value;
       if (key) row[key] = value;
     }
-    rs.set(Number(r.getAttribute("r")), row);
+    rs.set(line, row);
   }
   const head = rs.get(8) || {};
   const required = [["C", "Código"], ["D", "Descrição"], ["F", "Qtd."]];
@@ -1003,7 +1010,8 @@ async function readManobra(file, event = "principal", conference = false, includ
       segment: String(r.G ?? ""),
       location: String(r.H ?? ""),
       unit: String(r.I ?? ""),
-      ofr: String(r.L ?? ""),
+      // Excel may still carry the previous result of an OFR formula.
+      ofr: r.calculatedOfr ? "" : String(r.L ?? ""),
       index: String(r.B ?? ""),
       file: file.name,
       loaded: null,
@@ -2011,14 +2019,14 @@ function settingsView() {
       )}</select><p>Saldo vazio não é zero. Não soma substitutos.</p></div><div><label class="settinglabel"><input name="confirmed" type="checkbox" ${s.confirmed ? "checked" : ""}> Confirmei a origem do Saldo e a interpretação do CD30</label><p>Ative somente após confirmar com o hospital. As sugestões ainda precisam de revisão.</p></div></div><br><button class="btn primary" type="submit">Salvar parâmetros</button></form></div><div class="two" style="margin-top:18px"><div class="panel"><h2>Backup integral</h2><p>As alterações confirmadas ficam no servidor. O JSON guarda uma cópia integral do estoque e do histórico. A restauração atualiza todos os aparelhos.</p><br><button class="btn primary" onclick="backup()">Exportar backup JSON</button> <button class="btn" onclick="$('restore').click()">Selecionar backup</button><section id="restore-preview" tabindex="-1" hidden></section></div><div class="panel"><h2>Exportação Excel</h2><p>Gere um workbook com Dashboard, Lista crítica, Validação, Inventário, Recebimentos e Auditoria. Os relatórios são retratos dos dados no momento da exportação.</p><br><button class="btn" onclick="exportAll()">Exportar relatório completo</button></div></div>`
   );
 }
-function applySettings(e) {
+async function applySettings(e) {
   e.preventDefault();
   if (!hasAccess("settings.write")) {
     toast("Sua conta não pode alterar os parâmetros.");
     return;
   }
-  if (failed) {
-    toast("Recarregue o estoque antes de salvar parâmetros.");
+  if (failed || dirty) {
+    toast(failed ? "Recarregue o estoque antes de salvar parâmetros." : "Aguarde a sincronização antes de salvar parâmetros.");
     return;
   }
   let f = new FormData(e.target),
@@ -2045,8 +2053,8 @@ function applySettings(e) {
     code: "",
     detail: JSON.stringify({ antes: old, depois: state.settings }),
   });
-  save();
-  render();
+  if (!(await save())) return;
+  if (current === "settings") render();
   toast("Parâmetros atualizados.");
 }
 function download(content, name, type) {
