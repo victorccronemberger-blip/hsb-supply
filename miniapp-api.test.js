@@ -169,6 +169,29 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     const after = await fetch(url + "/api/state", { headers: headers() }).then((response) => response.json());
     assert.equal(after.items[0].f, 130);
     assert.equal(after.items[0].s, item.s);
+    const startInventory = { action: "start", key: crypto.randomUUID() };
+    const opened = await (await jsonPost("/api/stocktakes", startInventory)).json();
+    const part = { action: "add", id: opened.id, version: opened.version,
+      key: crypto.randomUUID(), code: item.code, qty: 0.1, note: "Prateleira A" };
+    const firstPart = await (await jsonPost("/api/stocktakes", part)).json();
+    assert.equal(firstPart.entries[0].qty, 0.1);
+    assert.equal((await (await jsonPost("/api/stocktakes", part)).json()).entries[0].qty, 0.1);
+    assert.equal((await jsonPost("/api/stocktakes", { ...part, key: crypto.randomUUID() })).status, 409);
+    const secondPart = await (await jsonPost("/api/stocktakes", {
+      ...part, key: crypto.randomUUID(), version: firstPart.version, qty: 0.2,
+    })).json();
+    assert.equal(secondPart.entries[0].qty, 0.3);
+    assert.equal(secondPart.entries[0].physical, 130);
+    const finish = { action: "finish", id: opened.id, version: secondPart.version, key: crypto.randomUUID() };
+    const closed = await (await jsonPost("/api/stocktakes", finish)).json();
+    assert.ok(closed.closed);
+    assert.equal(closed.entries[0].systemAtClose, item.s);
+    assert.equal((await (await jsonPost("/api/stocktakes", startInventory)).json()).id, closed.id);
+    assert.equal((await jsonPost("/api/stocktakes", {
+      ...part, key: crypto.randomUUID(), version: closed.version,
+    })).status, 409);
+    const inventorySnapshot = await fetch(url + "/api/state", { headers: headers() });
+    assert.deepEqual(await inventorySnapshot.json(), after);
   } finally {
     await stop();
     rmSync(data, { recursive: true, force: true });

@@ -400,7 +400,7 @@ function changePage(n) {
   render();
 }
 function toolbar(opts) {
-  return `<div class="toolbar hideprint">${current === "inventory" ? `<button class="btn primary" onclick="scanMaterial()">Ler código com a câmera</button>` : ""}<input id="search" type="search" aria-label="Pesquisar registros" placeholder="Buscar por código, P12 ou nome" value="${esc(search)}" oninput="search=this.value;page=1;renderTable()"><select aria-label="Filtrar registros" onchange="filter=this.value;page=1;renderTable()">${opts.map(([v, l]) => `<option value="${v}" ${filter === v ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn" onclick="exportCurrent()">Exportar Excel</button><button class="btn" onclick="printList()">Imprimir lista</button>${current === "inventory" || current === "validation" ? `<button class="btn primary" onclick="navigate('batch')">Lançamento em lote</button>` : ""}</div>`;
+  return `<div class="toolbar hideprint">${current === "inventory" ? `<button class="btn primary" onclick="scanMaterial()">Ler código com a câmera</button><button class="btn" onclick="openStocktake()">Inventário físico</button>` : ""}<input id="search" type="search" aria-label="Pesquisar registros" placeholder="Buscar por código, P12 ou nome" value="${esc(search)}" oninput="search=this.value;page=1;renderTable()"><select aria-label="Filtrar registros" onchange="filter=this.value;page=1;renderTable()">${opts.map(([v, l]) => `<option value="${v}" ${filter === v ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn" onclick="exportCurrent()">Exportar Excel</button><button class="btn" onclick="printList()">Imprimir lista</button>${current === "inventory" || current === "validation" ? `<button class="btn primary" onclick="navigate('batch')">Lançamento em lote</button>` : ""}</div>`;
 }
 function stockView(rows) {
   let cfg = {
@@ -561,6 +561,7 @@ function navigate(v) {
   filter = "all";
   page = 1;
   render();
+  if (v === "stocktake") void loadStocktake();
   if (v === "conference") {
     void loadConferenceDrafts();
     void refreshMirrorAttention().then(() => {
@@ -588,6 +589,8 @@ function render() {
         ? reportsView(rows)
         : current === "attention"
           ? attentionView()
+        : current === "stocktake"
+          ? stocktakeView()
       : ["critical", "validation", "inventory"].includes(current)
         ? stockView(rows)
         : current === "receipts"
@@ -1531,6 +1534,13 @@ async function conferenceLoad(input) {
   }
 }
 let conferenceSaving = false;
+function auditOperationId(event) {
+  try {
+    return JSON.parse(event.detail).operationId || null;
+  } catch {
+    return null;
+  }
+}
 function receiptAuditDay(event) {
   try {
     const detail = JSON.parse(event.detail);
@@ -1557,9 +1567,12 @@ async function conferenceFinish() {
   }
   const recs = conferenceDraft.recs;
   const reset = receiptResetAt(state.audit);
+  const clearedEntries = new Set(state.audit.filter((event) => event.action === "Reversão de entrada física")
+    .map(auditOperationId).filter(Boolean));
   const priorManual = state.audit.filter(
     (a) =>
-      a.action === "Entrada manual" && (!reset || Date.parse(a.at) > Date.parse(reset)) &&
+      a.action === "Entrada manual" && !clearedEntries.has(auditOperationId(a)) &&
+      (!reset || Date.parse(a.at) > Date.parse(reset)) &&
       recs.some((r) => r.confirmed > 0 && r.code === a.code && receiptAuditDay(a) === r.day),
   );
   if (priorManual.length) {
@@ -1996,6 +2009,252 @@ function auditView() {
     ) +
     `<p>Mostrando até 200 eventos recentes. A exportação contém todos os ${fmt(state.audit.length)} eventos.</p>`
   );
+}
+let stocktakeSession = null, stocktakeHistory = [], stocktakeMessage = "";
+let stocktakeLoading = false, stocktakeSaving = false, stocktakeCode = "", stocktakeCorrecting = false, stocktakeFilter = "all";
+const stocktakeFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
+const stocktakeQty = (value) => value === null ? "—" : stocktakeFormat.format(value);
+const stocktakePendingKey = "cyara:stocktake-pending:" + (window.hsbBoot.account?.user?.id || "bootstrap");
+let stocktakePending = null;
+try { stocktakePending = JSON.parse(sessionStorage.getItem(stocktakePendingKey) || "null"); } catch {}
+function openStocktake() {
+  if (window.parent !== window) window.parent.location.hash = "module/stocktake";
+  else navigate("stocktake");
+}
+async function stocktakeRequest(path = "", body) {
+  const response = await hsbFetch("/api/stocktakes" + path, {
+    signal: AbortSignal.timeout(20000),
+    ...(body ? {
+      method: "POST", headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+      body: JSON.stringify(body),
+    } : {}),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(Error(result.message || "O servidor não confirmou a operação."), { status: response.status });
+  return result;
+}
+async function loadStocktake(id) {
+  if (stocktakeLoading || stocktakeSaving) return;
+  stocktakeLoading = true;
+  try {
+    const result = await stocktakeRequest(id ? "?id=" + encodeURIComponent(id) : "");
+    stocktakeSession = result.session;
+    stocktakeHistory = result.history;
+    stocktakeCode = "";
+    stocktakeCorrecting = false;
+    stocktakeMessage = stocktakePending ? "Há uma operação aguardando confirmação. Verifique antes de continuar." : "";
+  } catch (error) {
+    stocktakeMessage = error.message || "O inventário está temporariamente indisponível.";
+  } finally {
+    stocktakeLoading = false;
+    if (current === "stocktake") render();
+  }
+}
+function stocktakeStatus(entry) {
+  if (entry.system === null) return { delta: null, state: "Sem referência", action: "Verificar saldo sistêmico", tone: "neutral" };
+  const delta = Number((entry.qty - entry.system).toFixed(6));
+  if (delta < 0) return { delta, state: "Falta", action: "Revisar baixa do saldo sistêmico", tone: "short" };
+  if (delta > 0) return { delta, state: "Sobra", action: "Revisar devolução do excedente", tone: "excess" };
+  return { delta, state: "Conferido", action: "Sem ajuste", tone: "ok" };
+}
+function stocktakeChanged(entry) {
+  return entry.systemAtClose !== undefined &&
+    (entry.system !== entry.systemAtClose || entry.systemDay !== entry.systemDayAtClose);
+}
+function stocktakeRows() {
+  const entries = stocktakeSession?.entries ?? [];
+  return [...entries].reverse().filter((entry) =>
+    stocktakeFilter === "all" || stocktakeStatus(entry).tone === stocktakeFilter);
+}
+function stocktakeList() {
+  if (!stocktakeSession) return "";
+  const canCorrect = !stocktakeSession.closed && hasAccess("inventory.write") && !stocktakePending;
+  return stocktakeRows().map((entry) => {
+    const summary = stocktakeStatus(entry);
+    return `<article class="stocktake-line"><div><small>${esc(entry.code)}</small><strong>${esc(entry.name)}</strong>
+      ${entry.note ? `<p>${esc(entry.note)}</p>` : ""}</div>
+      <dl><div><dt>Sistêmico na abertura</dt><dd>${stocktakeQty(entry.system)}</dd></div><div><dt>Físico contado</dt><dd>${stocktakeQty(entry.qty)}</dd></div>
+      <div><dt>Diferença</dt><dd>${summary.delta > 0 ? "+" : ""}${stocktakeQty(summary.delta)}</dd></div></dl>
+      <div><span class="stocktake-tag ${summary.tone}">${summary.state}</span><p>${summary.action}</p>
+      ${stocktakeChanged(entry) ? "<small>Sistêmico mudou após a abertura.</small>" : ""}
+      ${canCorrect ? `<button type="button" class="btn" onclick="chooseStocktakeCode('${esc(entry.code)}',true)">Corrigir total</button>` : ""}</div></article>`;
+  }).join("") || '<p class="stocktake-empty">Nenhum material neste filtro.</p>';
+}
+function stocktakeView() {
+  const s = stocktakeSession;
+  const writable = hasAccess("inventory.write");
+  const disabled = stocktakeSaving || !!stocktakePending;
+  const entries = s?.entries ?? [];
+  const metrics = entries.map(stocktakeStatus);
+  const divergences = metrics.filter(({ tone }) => tone === "short" || tone === "excess").length;
+  const missing = metrics.filter(({ tone }) => tone === "neutral").length;
+  const history = stocktakeHistory.length
+    ? `<label>Inventários concluídos<select aria-label="Inventários concluídos" onchange="if(this.value)loadStocktake(this.value)">
+      <option value="">Selecione um inventário</option>${stocktakeHistory.map((row) =>
+      `<option value="${esc(row.id)}" ${s?.closed && row.id === s.id ? "selected" : ""}>${time(row.closed)} · ${row.count} materiais</option>`).join("")}</select></label>`
+    : "";
+  return `<section class="panel stocktake-panel"><h1>Inventário físico</h1>
+    <div class="actions stocktake-actions">${history}
+      ${s?.closed ? '<button type="button" class="btn" onclick="loadStocktake()">Voltar à contagem em aberto</button>' : ""}
+      <button type="button" class="btn" onclick="loadStocktake(stocktakeSession?.id)">Atualizar inventário</button></div>
+    <p id="stocktake-status" role="status">${esc(stocktakeMessage)}</p>
+    ${stocktakePending ? '<button type="button" class="btn primary" onclick="saveStocktake(stocktakePending)">Verificar operação pendente</button>' : ""}
+    ${!s ? (writable ? `<p>Adicione cada material conforme contar. O saldo sistêmico da abertura será a referência do relatório.</p>
+      <button type="button" class="btn primary" onclick="saveStocktake({action:'start'})" ${disabled ? "disabled" : ""}>Iniciar inventário</button>`
+      : "<p>Nenhum inventário aberto na sua conta.</p>") : `
+    <p>Abertura ${time(s.started)} · Revisão de referência ${s.revision}
+      ${s.closed ? " · Fechamento " + time(s.closed) : ""}</p>
+    <div class="stocktake-summary"><div><strong>${entries.length}</strong> materiais contados</div>
+      <div><strong>${divergences}</strong> divergências</div><div><strong>${missing}</strong> sem referência</div></div>
+    ${s.closed ? `<p>O relatório compara a contagem com o saldo da abertura e inclui o saldo encontrado no fechamento.</p>
+      <button type="button" class="btn primary" onclick="exportStocktake()">Baixar relatório de divergências</button>`
+      : writable ? `<form id="stocktake-form" onsubmit="submitStocktake(event)">
+      <fieldset ${disabled ? "disabled" : ""}><legend>Registrar contagem</legend>
+        <label>Buscar material<input type="search" id="stocktake-search" maxlength="120" autocomplete="off" placeholder="Código, P12 ou descrição" oninput="searchStocktake()"></label>
+        <div id="stocktake-suggestions" aria-live="polite"></div>
+        <p id="stocktake-selected" role="status"></p>
+        <div class="stocktake-form-fields"><label><span id="stocktake-qty-label">Quantidade desta contagem</span><input id="stocktake-qty" type="text" inputmode="decimal" maxlength="24" required></label>
+        <label>Observação<input id="stocktake-note" type="text" maxlength="240" placeholder="Ex.: prateleira ou lote"></label></div>
+        <button type="submit" class="btn primary" id="stocktake-add" disabled>Adicionar à contagem</button>
+      </fieldset></form>` : ""}
+    <label class="stocktake-filter">Exibir<select aria-label="Filtrar contagem" onchange="stocktakeFilter=this.value;$('stocktake-list').innerHTML=stocktakeList()">
+      ${[["all","Todos os contados"],["short","Só faltas"],["excess","Só sobras"],["ok","Só conferidos"],["neutral","Sem referência"]].map(([value,label]) =>
+        `<option value="${value}" ${stocktakeFilter === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+    <div id="stocktake-list">${stocktakeList()}</div>
+    ${!s.closed && writable ? `<button type="button" class="btn" onclick="finishStocktake()" ${!entries.length || disabled ? "disabled" : ""}>Finalizar inventário</button>` : ""}`}
+  </section>`;
+}
+function searchStocktake() {
+  const query = norm($("stocktake-search").value.trim());
+  stocktakeCode = "";
+  stocktakeCorrecting = false;
+  $("stocktake-selected").textContent = "";
+  $("stocktake-qty-label").textContent = "Quantidade desta contagem";
+  $("stocktake-add").textContent = "Adicionar à contagem";
+  $("stocktake-add").disabled = true;
+  const matches = query ? state.items.filter((item) =>
+    item.code.startsWith(query) || norm(item.p12).includes(query) || norm(item.name).includes(query))
+    .sort((a, b) => Number(b.code === query) - Number(a.code === query)).slice(0, 8) : [];
+  $("stocktake-suggestions").innerHTML = matches.map((item) =>
+    `<button type="button" class="btn" onclick="chooseStocktakeCode('${esc(item.code)}')">${esc(item.code)} · ${esc(item.name)}</button>`).join("") ||
+    (query ? "<p>Nenhum material encontrado.</p>" : "");
+}
+function chooseStocktakeCode(code, correct = false) {
+  const item = map.get(code);
+  if (!item || stocktakeSaving || stocktakePending || !$("stocktake-form")) return;
+  const counted = stocktakeSession.entries.find((entry) => entry.code === code);
+  stocktakeCode = code;
+  stocktakeCorrecting = correct;
+  $("stocktake-search").value = code;
+  $("stocktake-suggestions").replaceChildren();
+  $("stocktake-selected").textContent = code + " · " + item.name +
+    (counted ? " · Já contado: " + stocktakeQty(counted.qty) : "");
+  $("stocktake-qty-label").textContent = correct ? "Novo total contado" : "Quantidade desta contagem";
+  $("stocktake-qty").value = correct ? counted.qty : "";
+  $("stocktake-note").value = correct ? counted.note : "";
+  $("stocktake-add").textContent = correct ? "Salvar correção do total" : "Adicionar à contagem";
+  $("stocktake-add").disabled = false;
+  $("stocktake-qty").scrollIntoView({ block: "nearest" });
+  $("stocktake-qty").focus({ preventScroll: true });
+}
+function submitStocktake(event) {
+  event.preventDefault();
+  const qty = asNum($("stocktake-qty").value);
+  if (!stocktakeCode || qty === null || qty < 0 || Number(qty.toFixed(6)) !== qty) {
+    $("stocktake-status").textContent = "Selecione o material e informe uma quantidade válida.";
+    return;
+  }
+  void saveStocktake({ action: stocktakeCorrecting ? "correct" : "add", code: stocktakeCode, qty, note: $("stocktake-note").value });
+}
+async function finishStocktake() {
+  if (!confirm("Finalizar esta contagem e liberar o relatório de divergências? O estoque permanece como está.")) return;
+  await saveStocktake({ action: "finish" });
+}
+function setStocktakePending(value) {
+  stocktakePending = value;
+  try {
+    if (value) sessionStorage.setItem(stocktakePendingKey, JSON.stringify(value));
+    else sessionStorage.removeItem(stocktakePendingKey);
+  } catch {}
+}
+async function saveStocktake(change) {
+  if (stocktakeSaving || stocktakeLoading || (stocktakePending && stocktakePending !== change)) return;
+  const operation = change.key ? change : {
+    ...change, ...(change.action === "start" ? {} : { id: stocktakeSession.id, version: stocktakeSession.version }),
+    key: crypto.randomUUID(),
+  };
+  setStocktakePending(operation);
+  stocktakeSaving = true;
+  stocktakeMessage = "Confirmando no servidor…";
+  render();
+  let restoreInput = false;
+  try {
+    stocktakeSession = await stocktakeRequest("", operation);
+    stocktakeCode = "";
+    stocktakeFilter = "all";
+    setStocktakePending(null);
+    if (operation.action === "finish" && stocktakeSession.closed) {
+      const { id, started, closed, entries } = stocktakeSession;
+      if (!stocktakeHistory.some((row) => row.id === id)) stocktakeHistory.unshift({ id, started, closed, count: entries.length });
+    }
+    stocktakeMessage = stocktakeSession.closed ? "Inventário finalizado. O relatório está disponível." : "Contagem salva na sua conta.";
+  } catch (error) {
+    if (error.status && error.status < 500) {
+      setStocktakePending(null);
+      restoreInput = ["add", "correct"].includes(operation.action);
+    }
+    stocktakeMessage = error.message || "Não foi possível confirmar a operação. Verifique a contagem pendente.";
+    if (error.status === 409) {
+      try {
+        const latest = await stocktakeRequest("?id=" + encodeURIComponent(operation.id));
+        stocktakeSession = latest.session;
+        stocktakeHistory = latest.history;
+        stocktakeMessage = "Contagem atualizada. Confira o lançamento antes de tentar novamente.";
+      } catch {}
+    }
+  } finally {
+    stocktakeSaving = false;
+    if (current === "stocktake") {
+      render();
+      if (restoreInput && $("stocktake-form")) {
+        chooseStocktakeCode(operation.code, operation.action === "correct");
+        $("stocktake-qty").value = operation.qty;
+        $("stocktake-note").value = operation.note;
+      } else if (operation.action === "add" && !stocktakePending) {
+        $("stocktake-search")?.focus({ preventScroll: true });
+      }
+    }
+  }
+}
+function exportStocktake() {
+  const s = stocktakeSession;
+  if (!s?.closed) return;
+  const headers = ["Código", "Descrição", "Segmento", "Sistêmico na abertura", "Data do saldo na abertura",
+    "Físico registrado na abertura", "Físico contado", "Diferença", "Situação", "Ação sugerida",
+    "Quantidade a revisar", "Sistêmico no fechamento", "Data do saldo no fechamento", "Observação", "Contado em"];
+  const rows = s.entries.map((entry) => {
+    const { delta, state, action } = stocktakeStatus(entry);
+    return [entry.code, entry.name, entry.segment, entry.system, entry.systemDay, entry.physical,
+      entry.qty, delta, state, action, delta == null ? null : Math.abs(delta),
+      entry.systemAtClose, entry.systemDayAtClose, entry.note, time(entry.countedAt)];
+  }).sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
+  const layout = { headers, freezeCode: true, statusColumn: 8,
+    widths: [14,58,23,21,24,22,18,16,23,37,21,23,24,45,23] };
+  writeXlsx([
+    { ...layout, name: "Divergências", rows: rows.filter((row) => row[8] !== "Conferido") },
+    { ...layout, name: "Contagem completa", rows },
+    { name: "Resumo", headers: ["Indicador", "Resultado"], widths: [44,93], rows: [
+      ["Responsável", s.operator], ["Abertura", time(s.started)], ["Fechamento", time(s.closed)],
+      ["Revisão do estoque na abertura", s.revision], ["Códigos contados", rows.length],
+      ["Faltas", rows.filter((row) => row[8] === "Falta").length],
+      ["Sobras", rows.filter((row) => row[8] === "Sobra").length],
+      ["Conferidos", rows.filter((row) => row[8] === "Conferido").length],
+      ["Sem saldo na referência", rows.filter((row) => row[8] === "Sem referência").length],
+      ["Mudanças no saldo ou data durante a contagem", s.entries.filter(stocktakeChanged).length],
+      ["Como ler a diferença", "Físico contado menos saldo sistêmico registrado na abertura."],
+      ["Escopo", "Somente materiais contados. As ações são sugestões para revisão."],
+    ] },
+  ], "Cyara_Inventario_" + todayInSP() + "_" + s.id.slice(0, 8));
 }
 function settingsView() {
   let s = state.settings;
@@ -2435,7 +2694,7 @@ function writeXlsx(sheets, name) {
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${relNS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="${relNS}/styles" Target="styles.xml"/></Relationships>`;
   files["xl/styles.xml"] =
     prefix +
-    `<styleSheet xmlns="${mainNS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><color rgb="FF193347"/></font><font><b/><sz val="11"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF123A52"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+    `<styleSheet xmlns="${mainNS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><color rgb="FF193347"/></font><font><b/><sz val="11"/><name val="Calibri"/><color rgb="FFFFFFFF"/></font></fonts><fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF123A52"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF1D1"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE4EFFD"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE6F3EE"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   sheets.forEach((s, i) => {
     let rows = [s.headers, ...s.rows],
       last = col(s.headers.length),
@@ -2447,7 +2706,8 @@ function writeXlsx(sheets, name) {
             .map((v, k) => {
               if (v === null || v === undefined) return "";
               let ref = col(k + 1) + (j + 1),
-                sty = j === 0 ? 1 : typeof v === "string" ? 2 : 0;
+                statusStyle = k === s.statusColumn ? { Falta: 3, Sobra: 4, Conferido: 5 }[v] : null,
+                sty = j === 0 ? 1 : statusStyle ?? (typeof v === "string" ? 2 : 0);
               return number(v)
                 ? `<c r="${ref}" s="${sty}"><v>${v}</v></c>`
                 : `<c r="${ref}" t="inlineStr" s="${sty}"><is><t xml:space="preserve">${xesc(v)}</t></is></c>`;
@@ -2470,7 +2730,7 @@ function writeXlsx(sheets, name) {
       );
     files[`xl/worksheets/sheet${i + 1}.xml`] =
       prefix +
-      `<worksheet xmlns="${mainNS}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="${range}"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="21"/><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${content}</sheetData><autoFilter ref="${range}"/><pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.15" footer="0.15"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+      `<worksheet xmlns="${mainNS}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="${range}"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ${s.freezeCode ? 'xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight"' : 'ySplit="1" topLeftCell="A2" activePane="bottomLeft"'} state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="21"/><cols>${widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${content}</sheetData><autoFilter ref="${range}"/><pageMargins left="0.25" right="0.25" top="0.4" bottom="0.4" header="0.15" footer="0.15"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
   });
   download(zipStore(files), name + ".xlsx");
   toast("Relatório Excel exportado.");
