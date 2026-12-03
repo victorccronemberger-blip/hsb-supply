@@ -6,7 +6,7 @@ import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { officialSloCatalog, validBackup } from "./validate.js";
-import { planReceipts, receiptIdentity, receiptKey, receiptResetDay } from "./public/receipt-rules.js";
+import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS conference_drafts (
 CREATE TABLE IF NOT EXISTS conference_workbooks (
   owner TEXT NOT NULL, digest TEXT NOT NULL, body BLOB NOT NULL,
   published INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner, digest)
+);
+CREATE TABLE IF NOT EXISTS conference_finishes (
+  owner TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL,
+  PRIMARY KEY(owner,key)
 );
 CREATE INDEX IF NOT EXISTS conference_workbooks_digest ON conference_workbooks(digest, published);`);
 db.exec(`
@@ -312,6 +316,7 @@ app.get("/health", (_, res) =>
     stocktakePhotoSearchVersion: 1,
     stocktakeReportVersion: 1,
     connectedWorkflowVersion: 2,
+    receivingCommitVersion: 1,
   }),
 );
 app.use(
@@ -866,6 +871,97 @@ app.post("/api/conference-drafts", draftGuard, express.json({ limit: "8mb" }), (
   const existing = db.prepare("SELECT version, updated_at AS updatedAt FROM conference_drafts WHERE owner=? AND day=? AND event=? AND version=? AND body=?")
     .get(owner, day, event, version + 1, body);
   return existing ? res.json(existing) : conflict();
+});
+const finishRecord = db.prepare("SELECT fingerprint,result FROM conference_finishes WHERE owner=? AND key=?");
+const saveFinishRecord = db.prepare("INSERT INTO conference_finishes VALUES (?,?,?,?)");
+const savedConferenceDraft = db.prepare("SELECT version,body FROM conference_drafts WHERE owner=? AND day=? AND event=?");
+function manualReceiptOverlap(audit, codes, day) {
+  const reset = receiptResetAt(audit);
+  const relevant = audit.filter((row) => ["Entrada manual", "Reversão de entrada física"].includes(row.action) && (!reset || row.at > reset));
+  const events = relevant.map((row) => {
+    let detail = {};
+    try { detail = JSON.parse(row.detail) ?? {}; } catch {}
+    return { row, id: detail.operationId, day: detail.referencia || detail.day || saoPauloDay(new Date(row.at)) };
+  });
+  const reversals = new Set(events.filter(({ row, id }) => row.action === "Reversão de entrada física" && id).map(({ id }) => id));
+  return [...new Set(events.filter(({ row, id, day: date }) => row.action === "Entrada manual" &&
+    date === day && codes.has(row.code) && !reversals.has(id)).map(({ row }) => row.code))];
+}
+app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (req, res) => {
+  const { key, day, event, version, attentionReviewed = [], afterCounts = [] } = req.body ?? {};
+  const validRefs = (rows) => Array.isArray(rows) && rows.length <= 10000 && rows.every((row) =>
+    typeof row?.code === "string" && /^\d{1,8}$/.test(row.code) &&
+    (row.at === null || (typeof row.at === "string" && Number.isFinite(Date.parse(row.at)))));
+  if (typeof key !== "string" || !stocktakePhotoId.test(key) || typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) || !Number.isSafeInteger(version) || version < 1 ||
+      !validRefs(attentionReviewed) || !validRefs(afterCounts))
+    return res.status(422).json({ message: "Confira a referência e a versão da checklist." });
+  const owner = draftOwner(req);
+  const fingerprint = createHash("sha256").update(JSON.stringify([day, event, version, attentionReviewed, afterCounts])).digest("hex");
+  const conflict = (message, codes) => Object.assign(Error(message), { status: 409, codes });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!auth.allowed(req, "receipts.import") || !auth.allowed(req, "inventory.read")) {
+      db.exec("ROLLBACK");
+      return res.sendStatus(403);
+    }
+    const previous = finishRecord.get(owner, key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw conflict("Este identificador pertence a outro fechamento.");
+      db.exec("COMMIT");
+      return res.type("json").send(previous.result);
+    }
+    const current = one.get();
+    const stock = JSON.parse(current.body);
+    if (stock.receipts.some((row) => row.conference && row.day === day && (row.event || "principal") === event))
+      throw conflict("A conferência desta manobra já foi registrada. Abra o resultado em Manobras concluídas.");
+    const draft = savedConferenceDraft.get(owner, day, event);
+    if (!draft || draft.version !== version) throw conflict("A checklist mudou. Retome a versão salva antes de finalizar.");
+    const { file, recs } = JSON.parse(draft.body);
+    if (recs.some((row) => row.confirmed === null)) throw conflict("Confira todos os itens antes de finalizar.");
+    const reviewed = new Map(attentionReviewed.map(({ code, at }) => [code, at]));
+    const tracking = new Map((stock.attention ?? []).filter((item) => !item.done).map((item) => [item.code, item.at]));
+    const freshAttention = recs.filter(({ code }) => tracking.has(code) && reviewed.get(code) !== tracking.get(code));
+    if (freshAttention.length) throw conflict("Há itens de Atenção para revisar. Confira a lista antes de gravar.", freshAttention.map((row) => row.code));
+    const positives = new Set(recs.filter((row) => row.confirmed > 0).map((row) => row.code));
+    const overlap = manualReceiptOverlap(stock.audit, positives, day);
+    if (overlap.length) throw conflict("Há entrada manual na mesma data para itens da checklist. Revise as movimentações antes de concluir.", overlap);
+    const confirmedCounts = new Map(afterCounts.map(({ code, at }) => [code, at]));
+    const items = new Map(stock.items.map((item) => [item.code, item]));
+    const rows = recs.map((row) => {
+      const item = items.get(row.code);
+      const { afterPhysicalCount: ignored, ...receipt } = row;
+      if (row.confirmed > 0 && physicalCountDay(item) === day) {
+        if (!confirmedCounts.has(row.code) || confirmedCounts.get(row.code) !== (item.ft ?? null))
+          throw conflict("O físico deste material foi contado. Atualize o estoque e confirme a ordem das operações.", [row.code]);
+        receipt.afterPhysicalCount = true;
+      }
+      return receipt;
+    });
+    const updatedAt = new Date().toISOString();
+    let next;
+    try {
+      next = applyChanges(stock, { items: [], receipts: rows, audit: [], batches: [{ day, file, count: rows.length, loaded: updatedAt }] }, actorFor(req), updatedAt);
+      if (!validBackup(next, pdfCatalog())) throw Error("O saldo ou o cadastro da conferência está incompatível.");
+    } catch (error) {
+      throw conflict(error.message);
+    }
+    const publishWorkbook = db.prepare("UPDATE conference_workbooks SET published=1 WHERE owner=? AND digest=?");
+    for (const digest of new Set(rows.map((row) => row.workbook).filter(Boolean))) {
+      if (!publishWorkbook.run(owner, digest).changes) throw conflict("O espelho original não está associado à checklist.");
+    }
+    if (!update.run(JSON.stringify(next), updatedAt, current.rev).changes) throw conflict("O estoque mudou. Tente novamente.");
+    db.prepare("DELETE FROM conference_drafts WHERE owner=? AND day=? AND event=?").run(owner, day, event);
+    auth.recordAuthor(req, current.rev + 1, updatedAt, "conference");
+    const result = JSON.stringify({ day, event, revision: current.rev + 1, updatedAt, count: rows.length });
+    saveFinishRecord.run(owner, key, fingerprint, result);
+    db.exec("COMMIT");
+    res.type("json").send(result);
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message, codes: error.codes });
+  }
 });
 let pdfBusy = false;
 app.post("/api/stock-pdf", (req, res, next) => {

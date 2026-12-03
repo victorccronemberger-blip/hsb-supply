@@ -34,10 +34,10 @@ let activeHashes = 0;
 const queue = [];
 async function hashWork(password, salt, options = cost) {
   if (activeHashes >= 2) {
-    if (queue.length >= 8)
+    if (queue.length >= 48)
       throw Object.assign(
         Error("Servidor ocupado. Tente novamente em instantes."),
-        { status: 503 },
+        { status: 503, retryAfter: 2 },
       );
     await new Promise((resolve) => queue.push(resolve));
   } else activeHashes++;

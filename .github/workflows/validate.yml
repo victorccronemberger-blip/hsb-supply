@@ -16,4 +16,5 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - run: npm run test:scale
       - run: node --check public/app.js && node --check public/camera.js
