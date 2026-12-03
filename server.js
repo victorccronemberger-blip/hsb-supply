@@ -6,7 +6,7 @@ import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { officialSloCatalog, validBackup } from "./validate.js";
-import { planReceipts, receiptIdentity, receiptResetDay } from "./public/receipt-rules.js";
+import { planReceipts, receiptIdentity, receiptKey, receiptResetDay } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
@@ -241,7 +241,7 @@ app.get("/health", (_, res) =>
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
     stockPdfVersion: 2,
-    operationVersion: 3,
+    operationVersion: 4,
   }),
 );
 app.use(
@@ -367,11 +367,15 @@ app.post("/api/stock-pdf", (req, res, next) => {
     const already = previousDigest === digest;
     const replacement = !!previous && !already;
     const canReplace = !!req.bootstrap || !!req.permissions?.["backup.restore"];
-    const changed = state.items.filter((row) => balances.has(row.code) && balances.get(row.code) !== row.s).length;
+    const changedRows = state.items.filter((row) => balances.has(row.code) && balances.get(row.code) !== row.s);
+    const balanceChanges = changedRows.slice(0, 12).map(({ code, name, s }) => ({
+      code, name, before: s, after: balances.get(code),
+    }));
+    const changed = changedRows.length;
     const incomplete = unknown.filter((row) => !row.name).map((row) => row.code);
     const missingOfficial = restoreSlo.filter((row) => !balances.has(row.code));
     const preview = { date, pages, items: balances.size, cleared, changed, newCodes: unknown.length,
-      officialCatalogRestored: missingOfficial.length,
+      officialCatalogRestored: missingOfficial.length, balanceChanges,
       unknown: unknown.slice(0, 12).map(({code, name, unit}) => ({ code, name, unit })),
       incomplete, revision: current.rev, digest, already, replacement, canReplace };
     if (req.query.apply !== "1") return res.json(preview);
@@ -489,6 +493,24 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
   }
   db.exec("BEGIN IMMEDIATE");
   try {
+    const conferences = new Map();
+    if (!restore) {
+      for (const row of delta.receipts.filter((row) => row.conference)) {
+        const key = row.day + "|" + (row.event || "principal");
+        if (!conferences.has(key)) conferences.set(key, []);
+        conferences.get(key).push(row);
+      }
+      const findDraft = db.prepare("SELECT body FROM conference_drafts WHERE owner=? AND day=? AND event=?");
+      for (const rows of conferences.values()) {
+        const { day, event } = rows[0];
+        const stored = findDraft.get(draftOwner(req), day, event || "principal");
+        if (!stored) continue;
+        const keys = new Set(JSON.parse(stored.body).recs.map(receiptKey));
+        if (keys.size === rows.length && rows.every((row) => keys.has(receiptKey(row)))) continue;
+        db.exec("ROLLBACK");
+        return res.status(409).json({ message: "A checklist mudou em outro aparelho. Retome o rascunho salvo antes de finalizar." });
+      }
+    }
     if (restore)
       db.prepare("INSERT OR IGNORE INTO restore_backups VALUES (?,?,?)").run(
         revision,
@@ -499,11 +521,9 @@ app.post("/api/state", express.json({ limit: "100mb" }), (req, res) => {
       db.exec("ROLLBACK");
       return res.sendStatus(409);
     }
-    if (!restore) {
-      const conferences = new Map(delta.receipts.filter((row) => row.conference)
-        .map((row) => [row.day + "|" + (row.event || "principal"), row]));
+    if (conferences.size) {
       const removeDraft = db.prepare("DELETE FROM conference_drafts WHERE owner=? AND day=? AND event=?");
-      for (const { day, event } of conferences.values())
+      for (const [{ day, event }] of conferences.values())
         removeDraft.run(draftOwner(req), day, event || "principal");
     }
     auth.recordAuthor(

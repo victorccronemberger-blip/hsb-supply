@@ -1212,6 +1212,7 @@ function conferenceRefresh(keepFocus = false) {
   }
 }
 function conferenceSet(code, value) {
+  if (conferenceSaving) return conferenceRefresh();
   const row = conferenceDraft.recs.find((r) => r.code === code);
   const n = value.trim() === "" ? null : asNum(value);
   if (
@@ -1227,6 +1228,7 @@ function conferenceSet(code, value) {
   conferenceUpdateProgress(code);
 }
 function conferenceMissing(code, checked) {
+  if (conferenceSaving) return conferenceRefresh();
   const row = conferenceDraft.recs.find((r) => r.code === code);
   if (checked) row.confirmed = 0;
   else if (row.confirmed === 0) row.confirmed = null;
@@ -1332,7 +1334,13 @@ async function conferenceFinish() {
   if (afterCount.size && !confirm(
     `${afterCount.size} itens tiveram contagem física hoje (${[...afterCount].slice(0, 5).join(", ")}). Confirme somente se todos esses itens chegaram depois da contagem e ainda não estão no saldo físico.`,
   )) return;
+  conferenceSaving = true;
+  $("conference-content").querySelector(".conference-end button").disabled = true;
   try {
+    if (!(await persistConferenceDraft())) {
+      conferenceMessage("A checklist precisa estar sincronizada para finalizar. Confira o rascunho da sua conta.");
+      return;
+    }
     const at = stamp(),
       p = conferenceDraft,
       incoming = recs.map((row) => afterCount.has(row.code) ? { ...row, afterPhysicalCount: true } : row),
@@ -1364,7 +1372,6 @@ async function conferenceFinish() {
         count: plan.receipts.length,
         loaded: at,
       });
-    conferenceSaving = true;
     const saved = await save();
     conferenceSaving = false;
     if (saved) {
@@ -1380,8 +1387,10 @@ async function conferenceFinish() {
       toast("Gravação não confirmada. O rascunho foi mantido.");
     }
   } catch (e) {
-    conferenceSaving = false;
     conferenceMessage("Conferência não aplicada. " + e.message);
+  } finally {
+    conferenceSaving = false;
+    if (current === "conference" && conferenceDraft && !failed) conferenceRefresh();
   }
 }
 function conferenceMessage(message) {
@@ -2407,6 +2416,15 @@ function displayStockPdfPreview(result) {
       result.replacement ? (result.canReplace ? " Correção de hoje: a versão anterior ficará no backup." :
         " Sua conta precisa da permissão de restaurar backups para corrigir a importação.") : "") +
     (result.incomplete.length ? " Há códigos sem descrição. Corrija o relatório antes de gravar." : "");
+  const changes = $("stock-pdf-changes");
+  const balances = result.balanceChanges ?? [];
+  changes.querySelector("summary").textContent = `Ver alterações de saldo (${balances.length} de ${result.changed})`;
+  changes.querySelector("ul").replaceChildren(...balances.map(({ code, name, before, after }) => {
+    const item = document.createElement("li");
+    item.textContent = `${code} · ${name} · ${before === null ? "Sem saldo" : fmt(before)} → ${fmt(after)}`;
+    return item;
+  }));
+  changes.hidden = !balances.length;
   details.replaceChildren(...result.unknown.map(({ code, name }) => {
     const item = document.createElement("li");
     item.textContent = code + (name ? " · " + name : " · Sem descrição no PDF");
@@ -2431,6 +2449,7 @@ async function checkStockPdf(file, apply = false) {
   confirmButton.hidden = true;
   $("stock-pdf-retry").hidden = true;
   $("stock-pdf-codes").hidden = true;
+  $("stock-pdf-changes").hidden = true;
   output.textContent = apply ? "Gravando o saldo sistêmico…" : "Conferindo todas as páginas…";
   try {
     const params = apply ? new URLSearchParams({
@@ -2475,6 +2494,7 @@ function stockPdfPanel(compact = false) {
       <input id="stock-pdf-file" aria-label="Importar PDF do saldo sistêmico" type="file" accept="application/pdf,.pdf" onchange="checkStockPdf(this.files[0]);this.value=''">
     </label>
     <p id="stock-pdf-status" role="status">${esc(message)}</p>
+    <details id="stock-pdf-changes" hidden><summary></summary><ul></ul></details>
     <ul id="stock-pdf-codes" hidden></ul>
     <button type="button" id="stock-pdf-retry" class="btn" hidden>Revisar o mesmo PDF</button>
     <button type="button" id="stock-pdf-confirm" class="btn primary" hidden onclick="checkStockPdf(stockPdfSelection?.file,true)">Confirmar saldo sistêmico</button></section>`;

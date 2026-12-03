@@ -127,6 +127,9 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
       revision: rev + 2, delta: { items: [], receipts: [receipt], audit: [], batches: [] },
     });
     assert.equal((await jsonPost("/api/state", payload(row))).status, 422);
+    assert.equal((await jsonPost("/api/state", payload({
+      ...row, confirmed: 49, afterPhysicalCount: true,
+    }))).status, 409);
     const check = await jsonPost("/api/state", payload({ ...row, afterPhysicalCount: true }));
     assert.equal(check.status, 200);
     const finished = await fetch(url + "/api/state", { headers: headers() });
