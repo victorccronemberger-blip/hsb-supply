@@ -74,11 +74,16 @@ test("50 sessões e manobras concorrentes com confirmação idempotente", { time
       return { day, event, version: (await response.json()).version, key: randomUUID() };
     }
     const operations = await Promise.all(users.map((user, index) => draft(user, `carga-${index + 1}`)));
+    for (const [index, user] of users.slice(0, 5).entries()) {
+      assert.equal((await request("/api/conference-finish", user, operations[index + 5])).status, 409);
+    }
     const commits = await Promise.all(users.map(async (user, index) => {
       const startTime = performance.now();
       const response = await request("/api/conference-finish", user, operations[index]);
       assert.equal(response.status, 200, await response.clone().text());
-      return { result: await response.json(), elapsed: performance.now() - startTime };
+      const result = await response.json();
+      assert.deepEqual(Object.keys(result).sort(), ["count", "day", "event", "revision", "updatedAt"]);
+      return { result, elapsed: performance.now() - startTime };
     }));
     const committed = await state();
     assert.equal(committed.revision, initial.revision + 50);
@@ -106,6 +111,7 @@ test("50 sessões e manobras concorrentes com confirmação idempotente", { time
     assert.equal(retried.status, 200);
     assert.deepEqual(await retried.json(), commits[0].result);
     assert.equal((await request("/api/conference-finish", users[0], { ...operations[0], version: 2 })).status, 409);
+    assert.equal((await request("/api/conference-finish", users[1], operations[0])).status, 409);
     const final = await state();
     assert.equal(final.data.items[0].f, (primary.f ?? 0) + 51);
     assert.equal(final.data.items[0].s, primary.s);
@@ -113,7 +119,12 @@ test("50 sessões e manobras concorrentes com confirmação idempotente", { time
       initial.data.audit.filter((event) => event.action === "Entrada de recebimento").length, 102);
     const fresh = new DatabaseSync(join(dir, "supply.sqlite"));
     assert.equal(fresh.prepare("SELECT count(DISTINCT user_id) AS total FROM operation_authors WHERE kind='conference'").get().total, 50);
+    const deny = fresh.prepare("INSERT INTO user_permissions (user_id,permission,allowed) VALUES (?,?,0)");
+    deny.run(users[0].id, "receipts.import");
+    deny.run(users[1].id, "inventory.read");
     fresh.close();
+    assert.equal((await request("/api/conference-finish", users[0], operations[0])).status, 403);
+    assert.equal((await request("/api/conference-finish", users[1], operations[1])).status, 403);
     t.diagnostic(`P95 local de 50 logins: ${p95(timings)} ms. P95 de 50 fechamentos: ${p95(commits.map(({ elapsed }) => elapsed))} ms.`);
   } finally {
     await stop();
