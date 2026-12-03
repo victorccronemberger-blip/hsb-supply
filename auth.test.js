@@ -109,6 +109,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     );
     const config = await (await anonymous("/api/auth/config")).json();
     assert.equal(config.registrationMode, "approval");
+    assert.equal(config.passwordMinLength, 8);
     assert.equal(config.roles.length, 5);
     assert.equal(config.roles[4].label, "Coorporativo");
     const candidate = {
@@ -116,8 +117,11 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
       sobrenome: "D'Ávila",
       matricula: "a-002",
       cargo: "warehouse_clerk",
-      password,
+      password: "Teste8@A",
     };
+    const tooShort = await anonymous("/register", { ...candidate, password: "Teste7A" });
+    assert.equal(tooShort.status, 422);
+    assert.match((await tooShort.json()).fields.password, /8 a 128/);
     assert.equal(
       (await anonymous("/register", { ...candidate, isAdmin: true })).status,
       422,
@@ -145,7 +149,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     assert.equal(person.matricula, "A-002");
     assert.equal((await anonymous("/register", candidate)).status, 409);
     assert.equal(
-      (await staff("/login", { matricula: "a-002", password })).status,
+      (await staff("/login", { matricula: "a-002", password: candidate.password })).status,
       403,
     );
     assert.equal((await staff("/api/state")).status, 401);
@@ -173,7 +177,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     assert.equal(changed.status, 200);
     detail = await changed.json();
     assert.equal(
-      (await staff("/login", { matricula: "a-002", password })).status,
+      (await staff("/login", { matricula: "a-002", password: candidate.password })).status,
       204,
     );
     assert.equal((await staff("/api/admin/users")).status, 401);
@@ -283,7 +287,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     detail = await changed.json();
     assert.equal((await staff("/api/me")).status, 401);
     assert.equal(
-      (await staff("/login", { matricula: "a-002", password })).status,
+      (await staff("/login", { matricula: "a-002", password: candidate.password })).status,
       204,
     );
     // A request authenticated before logout must not finish a write afterwards.
@@ -325,12 +329,12 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     heldRequest.end(heldBody.slice(1));
     assert.equal(await heldResult, 403);
     assert.equal(
-      (await staff("/login", { matricula: "a-002", password })).status,
+      (await staff("/login", { matricula: "a-002", password: candidate.password })).status,
       204,
     );
     const second = client();
     assert.equal(
-      (await second("/login", { matricula: "a-002", password })).status,
+      (await second("/login", { matricula: "a-002", password: candidate.password })).status,
       204,
     );
     assert.equal(
@@ -346,7 +350,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     assert.equal(
       (
         await staff("/api/me/password", {
-          currentPassword: password,
+          currentPassword: candidate.password,
           newPassword: password + " nova",
         })
       ).status,
@@ -355,7 +359,7 @@ test("cadastro, aprovação, SQL injection, permissões, exceções e sessões p
     assert.equal((await second("/api/me")).status, 401);
     assert.equal((await staff("/api/me")).status, 200);
     assert.equal(
-      (await second("/login", { matricula: "a-002", password })).status,
+      (await second("/login", { matricula: "a-002", password: candidate.password })).status,
       401,
     );
     assert.equal(

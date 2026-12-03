@@ -16,7 +16,7 @@ export const ROLES = Object.freeze([
   { id: "supervisor", label: "Supervisor" },
   { id: "corporate", label: "Coorporativo" },
 ]);
-export const PASSWORD_MIN = 15,
+export const PASSWORD_MIN = 8,
   PASSWORD_MAX = 128;
 export const PERMISSIONS = Object.freeze([
   { id: "inventory.read", label: "Consultar estoque, histórico e relatórios" },
@@ -128,11 +128,12 @@ export function validateUser(body) {
     [...body.password].length < PASSWORD_MIN ||
     [...body.password].length > PASSWORD_MAX ||
     /^\s+$/.test(body.password) ||
+    /^(.)\1+$/su.test(body.password) ||
     /(.)\1{14}/u.test(body.password) ||
     body.password.includes("\0")
   )
     errors.password =
-      "Use uma senha de 15 a 128 caracteres, sem repetições previsíveis.";
+      `Use uma senha de ${PASSWORD_MIN} a ${PASSWORD_MAX} caracteres, sem repetições previsíveis.`;
   if (Object.keys(errors).length)
     throw problem(422, "Confira os campos indicados.", errors);
   return {
@@ -914,6 +915,7 @@ export function installAuth(app, db, { bootstrapHash, local, adminSeed }) {
   return {
     allowed,
     requirePermission,
+    assertAdmin: admin,
     recordAuthor(req, revision, at, kind) {
       db.prepare(
         "INSERT INTO operation_authors(revision,user_id,actor_json,at,kind) VALUES (?,?,?,?,?)",

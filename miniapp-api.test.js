@@ -184,13 +184,35 @@ test("API confirma uma vez, persiste após reinício e recusa concorrência", as
     })).json();
     assert.equal(secondPart.entries[0].qty, 0.3);
     assert.equal(secondPart.entries[0].physical, 130);
-    const finish = { action: "finish", id: opened.id, version: secondPart.version, key: crypto.randomUUID() };
+    const remove = { action: "remove", id: opened.id, version: secondPart.version, code: item.code,
+      lineVersion: secondPart.entries[0].version, key: crypto.randomUUID() };
+    assert.equal((await jsonPost("/api/stocktakes", { ...remove, lineVersion: firstPart.version })).status, 409);
+    const removed = await (await jsonPost("/api/stocktakes", remove)).json();
+    assert.deepEqual(removed.entries, []);
+    assert.deepEqual(await (await jsonPost("/api/stocktakes", remove)).json(), removed);
+    assert.equal((await jsonPost("/api/stocktakes", {
+      ...part, key: crypto.randomUUID(), version: secondPart.version,
+    })).status, 409);
+    const recounted = await (await jsonPost("/api/stocktakes", {
+      ...part, key: crypto.randomUUID(), version: removed.version, qty: 0,
+    })).json();
+    assert.equal(recounted.entries[0].qty, 0);
+    assert.equal((await jsonPost("/api/stocktakes", { ...remove, key: crypto.randomUUID() })).status, 409);
+    const activity = await fetch(url + `/api/stocktakes/${opened.id}/activity`, { headers: headers() }).then((r) => r.json());
+    const removals = activity.activity.filter((event) => event.action === "remove");
+    assert.equal(removals.length, 1);
+    assert.equal(removals[0].qty, 0.3);
+    assert.equal(removals[0].total, null);
+    const finish = { action: "finish", id: opened.id, version: recounted.version, key: crypto.randomUUID() };
     const closed = await (await jsonPost("/api/stocktakes", finish)).json();
     assert.ok(closed.closed);
     assert.equal(closed.entries[0].systemAtClose, item.s);
     assert.equal((await (await jsonPost("/api/stocktakes", startInventory)).json()).id, closed.id);
     assert.equal((await jsonPost("/api/stocktakes", {
       ...part, key: crypto.randomUUID(), version: closed.version,
+    })).status, 409);
+    assert.equal((await jsonPost("/api/stocktakes", {
+      ...remove, key: crypto.randomUUID(), version: closed.version, lineVersion: recounted.version,
     })).status, 409);
     const inventorySnapshot = await fetch(url + "/api/state", { headers: headers() });
     assert.deepEqual(await inventorySnapshot.json(), after);

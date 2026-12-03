@@ -7,6 +7,75 @@ import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "./auth.js";
+import { saoPauloDay } from "./movement-rules.js";
+
+async function verifyStocktakeReview(admin, staff) {
+  const state = async () => {
+    const response = await staff("/api/state");
+    assert.equal(response.status, 200);
+    return { revision: Number(response.headers.get("x-hsb-revision")), body: await response.json() };
+  };
+  const send = async (payload) => {
+    const response = await staff("/api/stocktakes", { ...payload, key: randomUUID() });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const reviewPath = (id) => "/api/admin/stocktakes/" + id;
+  const change = (session, action, extra = {}) => ({ id: session.id, version: session.version, action, ...extra });
+  const close = (session) => send(change(session, "finish"));
+  const count = (session, code, qty) => send(change(session, "add", { code, qty, note: "" }));
+  const decision = (session, value) => ({ version: session.version, decision: value, reason: "Conferido em teste", key: randomUUID() });
+  const before = await state();
+  const [first, second, third] = before.body.items;
+  let draft = await send({ action: "start" });
+  draft = await count(draft, first.code, 17);
+  draft = await count(draft, second.code, 0);
+  const closed = await close(draft);
+  assert.equal(closed.review.status, "pending");
+  assert.deepEqual(await state(), before);
+  assert.equal((await staff(reviewPath(closed.id), decision(closed, "approved"))).status, 401);
+  assert.equal((await (await admin("/api/admin/stocktakes")).json()).sessions[0].id, closed.id);
+  assert.ok((await (await admin(reviewPath(closed.id))).json()).entries.every((entry) => !entry.blocked));
+  const overlapping = await close(await count(await send({ action: "start" }), second.code, 45));
+  const approve = decision(closed, "approved");
+  const replies = await Promise.all([admin(reviewPath(closed.id), approve), admin(reviewPath(closed.id), approve)]);
+  for (const reply of replies) {
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.json()).review.status, "approved");
+  }
+  const after = await state();
+  assert.equal(after.revision, before.revision + 1);
+  assert.equal(after.body.items[0].f, 17);
+  assert.equal(after.body.items[1].f, 0);
+  assert.equal(after.body.items[0].s, first.s);
+  assert.equal(after.body.items[1].s, second.s);
+  assert.deepEqual(after.body.items[2], third);
+  assert.deepEqual(after.body.receipts, before.body.receipts);
+  assert.equal(after.body.audit.slice(-2).every((entry) => entry.actor && entry.action === "Inventário aprovado"), true);
+  assert.equal((await admin(reviewPath(overlapping.id), decision(overlapping, "approved"))).status, 409);
+  assert.equal((await admin(reviewPath(closed.id), decision(closed, "rejected"))).status, 409);
+  const rejection = await admin(reviewPath(overlapping.id), decision(overlapping, "rejected"));
+  assert.equal(rejection.status, 200);
+  assert.equal((await rejection.json()).review.status, "rejected");
+  assert.deepEqual(await state(), after);
+  assert.equal((await (await staff("/api/stocktakes?id=" + overlapping.id)).json()).session.review.status, "rejected");
+
+  for (const moveBeforeClose of [true, false]) {
+    let session = await count(await send({ action: "start" }), first.code, 5);
+    if (!moveBeforeClose) session = await close(session);
+    const live = await state();
+    const movement = await staff("/api/movements", {
+      id: randomUUID(), code: first.code, amount: 2, mode: "entry", day: saoPauloDay(), revision: live.revision,
+    });
+    assert.equal(movement.status, 200);
+    if (moveBeforeClose) session = await close(session);
+    const changed = await state();
+    assert.equal((await admin(reviewPath(session.id), decision(session, "approved"))).status, 409);
+    assert.deepEqual(await state(), changed);
+    assert.equal((await admin(reviewPath(session.id), decision(session, "rejected"))).status, 200);
+  }
+}
+
 test("admin provisionado, sessão separada, reset temporário e troca obrigatória", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cyara-reset-")),
     base = "http://127.0.0.1:31858";
@@ -118,6 +187,7 @@ test("admin provisionado, sessão separada, reset temporário e troca obrigatór
       204,
     );
     assert.equal((await staff("/api/state")).status, 200);
+    await verifyStocktakeReview(admin, staff);
     assert.equal(
       (await staff("/admin/login", { matricula: user.matricula, password }))
         .status,
@@ -182,7 +252,10 @@ test("admin provisionado, sessão separada, reset temporário e troca obrigatór
       ).status,
       204,
     );
-    const nextPassword = password + " alterada";
+    const nextPassword = "Nova8@Ab";
+    assert.equal((await staff("/api/me/password", {
+      currentPassword: result.temporaryPassword, newPassword: "Nova7Ab",
+    })).status, 422);
     assert.equal(
       (
         await staff("/api/me/password", {

@@ -52,6 +52,14 @@ CREATE TABLE IF NOT EXISTS stocktake_operations (
 CREATE TABLE IF NOT EXISTS stocktake_activity (
   seq INTEGER PRIMARY KEY, stocktake_id TEXT NOT NULL, who TEXT NOT NULL,
   action TEXT NOT NULL, code TEXT, qty REAL, total REAL, note TEXT NOT NULL, at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stocktake_removals (
+  stocktake_id TEXT NOT NULL, code TEXT NOT NULL, version INTEGER NOT NULL,
+  PRIMARY KEY (stocktake_id, code)
+);
+CREATE TABLE IF NOT EXISTS stocktake_reviews (
+  stocktake_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending',
+  decided_at TEXT, decided_by TEXT, reason TEXT, revision INTEGER, request_hash TEXT
 );`);
 db.exec("BEGIN IMMEDIATE");
 try {
@@ -283,14 +291,14 @@ app.get("/health", (_, res) =>
     status: "ok",
     rulesVersion: 2,
     miniappVersion: 1,
-    authVersion: 4,
+    authVersion: 5,
     stockCatalogVersion: 2,
     conferenceWriteVersion: 2,
     stockPdfVersion: 3,
     operationVersion: 6,
     attentionVersion: 2,
     conferenceWorkbookVersion: 1,
-    stocktakeVersion: 2,
+    stocktakeVersion: 4,
   }),
 );
 app.use(
@@ -380,10 +388,18 @@ const sharedStocktake = db.prepare("SELECT * FROM stocktakes WHERE shared=1 AND 
 const recordStocktakeOperation = db.prepare("INSERT INTO stocktake_operations (owner,id,fingerprint,target) VALUES (?,?,?,?)");
 const logStocktake = db.prepare(`INSERT INTO stocktake_activity (stocktake_id,who,action,code,qty,total,note,at)
   VALUES (?,?,?,?,?,?,?,?)`);
+const stocktakeRemoval = db.prepare("SELECT version FROM stocktake_removals WHERE stocktake_id=? AND code=?");
+const setStocktakeRemoval = db.prepare(`INSERT INTO stocktake_removals (stocktake_id,code,version) VALUES (?,?,?)
+  ON CONFLICT(stocktake_id,code) DO UPDATE SET version=excluded.version`);
+const stocktakeReview = db.prepare(`SELECT status, decided_at AS decidedAt, decided_by AS decidedBy, reason, revision
+  FROM stocktake_reviews WHERE stocktake_id=?`);
+const adminStocktake = db.prepare("SELECT s.* FROM stocktakes s JOIN stocktake_reviews r ON r.stocktake_id=s.id WHERE s.id=?");
+const physicalSnapshot = (item) => item ? [item.f ?? null, item.fd ?? null, item.ft ?? null, item.fsource ?? null, item.fCountDay ?? null] : null;
 function publicStocktake(row) {
   if (!row) return null;
   const { id, version, started, closed, revision, operator, counted, shared } = row;
-  return { id, version, started, closed, revision, operator, shared: !!shared, entries: JSON.parse(counted) };
+  return { id, version, started, closed, revision, operator, shared: !!shared, entries: JSON.parse(counted),
+    review: closed ? stocktakeReview.get(id) ?? null : null };
 }
 app.get("/api/stocktakes", (req, res) => {
   if (!auth.requirePermission(req, res, "inventory.read")) return;
@@ -394,8 +410,9 @@ app.get("/api/stocktakes", (req, res) => {
   if (id && !row) return res.status(404).json({ message: "Inventário indisponível." });
   const version = row ? row.id + ":" + row.version : "empty";
   if (known === version) return res.json({ unchanged: true });
-  const history = db.prepare(`SELECT id, started, closed, shared, json_array_length(counted) AS count
-    FROM stocktakes WHERE (shared=1 OR owner=?) AND closed IS NOT NULL ORDER BY closed DESC LIMIT 30`).all(owner);
+  const history = db.prepare(`SELECT s.id, s.started, s.closed, s.shared, json_array_length(s.counted) AS count, r.status
+    FROM stocktakes s LEFT JOIN stocktake_reviews r ON r.stocktake_id=s.id
+    WHERE (s.shared=1 OR s.owner=?) AND s.closed IS NOT NULL ORDER BY s.closed DESC LIMIT 30`).all(owner);
   const privateDrafts = db.prepare(`SELECT id, started, json_array_length(counted) AS count FROM stocktakes
     WHERE owner=? AND shared=0 AND closed IS NULL ORDER BY started DESC`).all(owner);
   res.json({ session: publicStocktake(row), history, privateDrafts, version });
@@ -415,8 +432,9 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
   const { action, id, version, lineVersion, key, code, qty, note } = req.body ?? {};
   const who = actorFor(req)?.nome ?? "Conta inicial";
   const conflict = "A contagem mudou em outro aparelho. Atualize antes de registrar.";
-  if (!["start", "add", "correct", "finish"].includes(action) ||
+  if (!["start", "add", "correct", "remove", "finish"].includes(action) ||
       (action !== "start" && (typeof id !== "string" || !Number.isInteger(version) || version < 1)) ||
+      (action === "remove" && (lineVersion === undefined || typeof code !== "string" || !/^\d+$/.test(code))) ||
       (lineVersion !== undefined && (!Number.isInteger(lineVersion) || lineVersion < 1)) ||
       typeof key !== "string" || !/^[a-f0-9-]{36}$/i.test(key))
     return res.status(422).json({ message: "Identificação da contagem inválida." });
@@ -456,26 +474,34 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
         (action === "finish" && version !== row.version))
       throw Object.assign(Error(conflict), { status: 409 });
     const entries = JSON.parse(row.counted);
-    const items = JSON.parse(one.get().body).items;
-    const catalog = new Map(items.map((item) => [item.code, item]));
     const at = new Date().toISOString();
     const nextVersion = row.version + 1;
+    const entryIndex = entries.findIndex((entry) => entry.code === code);
+    const existing = entries[entryIndex];
     if (action === "finish") {
       if (!entries.length) throw Object.assign(Error("Adicione pelo menos um código à contagem."), { status: 422 });
+      const catalog = new Map(JSON.parse(one.get().body).items.map((item) => [item.code, item]));
       for (const entry of entries) {
         const item = catalog.get(entry.code);
         entry.systemAtClose = item?.s ?? null;
         entry.systemDayAtClose = item?.sd ?? null;
+        entry.physicalAtClose = physicalSnapshot(item);
+        entry.physicalChangedBeforeClose = entry.physicalAtCount !== undefined &&
+          JSON.stringify(entry.physicalAtCount) !== JSON.stringify(entry.physicalAtClose);
       }
+      db.prepare("INSERT INTO stocktake_reviews (stocktake_id) VALUES (?)").run(id);
       logStocktake.run(id, who, "finish", null, null, null, "", at);
+    } else if (action === "remove") {
+      if (!existing || lineVersion > version || lineVersion !== (existing.version ?? row.version))
+        throw Object.assign(Error(conflict), { status: 409 });
+      entries.splice(entryIndex, 1);
+      setStocktakeRemoval.run(id, code, nextVersion);
+      logStocktake.run(id, who, "remove", code, existing.qty, null, existing.note ?? "", at);
     } else {
-      const item = catalog.get(code);
+      const item = JSON.parse(one.get().body).items.find((item) => item.code === code);
       if (!item) throw Object.assign(Error("Escolha um código do cadastro oficial."), { status: 422 });
-      const existing = entries.find((entry) => entry.code === code);
-      if (action === "correct" && !existing)
-        throw Object.assign(Error("Esse código ainda não foi contado."), { status: 422 });
-      if ((action === "correct" && (lineVersion ?? version) !== (existing.version ?? row.version)) ||
-          (action === "add" && version < (existing?.correctionVersion ?? 1)))
+      if ((action === "correct" && (!existing || (lineVersion ?? version) !== (existing.version ?? row.version))) ||
+          (action === "add" && version < Math.max(existing?.correctionVersion ?? 1, stocktakeRemoval.get(id, code)?.version ?? 1)))
         throw Object.assign(Error("O total deste material foi alterado. Confira a nova contagem antes de registrar."), { status: 409 });
       const [system, systemDay, physical] = JSON.parse(row.reference)[code] ?? [null, null, null];
       const total = action === "add" ? decimalQuantity((existing?.qty ?? 0) + qty) : qty;
@@ -483,6 +509,8 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
         throw Object.assign(Error("A quantidade total excede o limite do inventário."), { status: 422 });
       const entry = { code, name: item.name, segment: item.segment, qty: total, system, systemDay, physical,
         note: note.trim() || (action === "add" ? existing?.note ?? "" : ""), countedAt: at, countedBy: who,
+        firstCountedAt: action === "add" && existing ? existing.firstCountedAt ?? existing.countedAt : at,
+        physicalAtCount: action === "add" && existing ? existing.physicalAtCount : physicalSnapshot(item),
         version: nextVersion, correctionVersion: action === "correct" ? nextVersion : existing?.correctionVersion ?? 1 };
       if (existing) Object.assign(existing, entry);
       else entries.push(entry);
@@ -495,6 +523,101 @@ app.post("/api/stocktakes", express.json({ limit: "8kb" }), (req, res) => {
     recordStocktakeOperation.run(owner, key, fingerprint, row.id);
     db.exec("COMMIT");
     return res.json(publicStocktake({ ...row, version: nextVersion, closed, counted }));
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
+  }
+});
+function requireStocktakeAdmin(req, res) {
+  try {
+    auth.assertAdmin(req);
+    return true;
+  } catch (error) {
+    if (error.status !== 403) throw error;
+    res.status(403).json({ message: error.message });
+    return false;
+  }
+}
+function stocktakeReviewDetails(row, state) {
+  const session = publicStocktake(row);
+  const catalog = new Map(state.items.map((item) => [item.code, item]));
+  const day = saoPauloDay(new Date(row.closed));
+  session.entries = session.entries.map((entry) => {
+    const item = catalog.get(entry.code);
+    const live = physicalSnapshot(item);
+    const firstCount = entry.firstCountedAt ?? entry.countedAt ?? row.started;
+    const blocked = !item || !entry.physicalAtClose || entry.physicalChangedBeforeClose ||
+      JSON.stringify(live) !== JSON.stringify(entry.physicalAtClose) ||
+      (live[2] != null && live[2] > firstCount) || (live[1] != null && live[1] > day);
+    return { ...entry, currentPhysical: item?.f ?? null, blocked };
+  });
+  return session;
+}
+app.get("/api/admin/stocktakes", (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { status = "pending", offset = "0" } = req.query;
+  if (!["pending", "approved", "rejected"].includes(status) || typeof offset !== "string" || !/^\d{1,8}$/.test(offset))
+    return res.sendStatus(422);
+  const sessions = db.prepare(`SELECT s.id, s.started, s.closed, s.operator, json_array_length(s.counted) AS count,
+    r.status, r.decided_at AS decidedAt, r.decided_by AS decidedBy
+    FROM stocktake_reviews r JOIN stocktakes s ON s.id=r.stocktake_id
+    WHERE r.status=? ORDER BY s.closed DESC, s.id DESC LIMIT 25 OFFSET ?`).all(status, Number(offset));
+  const { total } = db.prepare("SELECT count(*) AS total FROM stocktake_reviews WHERE status=?").get(status);
+  res.json({ sessions, total });
+});
+app.get("/api/admin/stocktakes/:id", (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const row = adminStocktake.get(req.params.id);
+  if (!row) return res.status(404).json({ message: "Inventário indisponível para avaliação." });
+  res.json(stocktakeReviewDetails(row, JSON.parse(one.get().body)));
+});
+app.post("/api/admin/stocktakes/:id", express.json({ limit: "4kb" }), (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { decision, version, key, reason = "" } = req.body ?? {};
+  if (!["approved", "rejected"].includes(decision) || !Number.isInteger(version) || version < 1 ||
+      typeof key !== "string" || !/^[a-f0-9-]{36}$/i.test(key) || typeof reason !== "string" || reason.length > 500)
+    return res.status(422).json({ message: "Confira a decisão e use uma observação de até 500 caracteres." });
+  const requestHash = createHash("sha256").update(JSON.stringify([req.user.id, key, decision, version, reason.trim()])).digest("hex");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    auth.assertAdmin(req);
+    const id = req.params.id;
+    const row = adminStocktake.get(id);
+    if (!row) throw Object.assign(Error("Inventário indisponível para avaliação."), { status: 404 });
+    const review = db.prepare("SELECT status,request_hash FROM stocktake_reviews WHERE stocktake_id=?").get(id);
+    if (review.request_hash === requestHash) {
+      db.exec("COMMIT");
+      return res.json(publicStocktake(row));
+    }
+    if (review.status !== "pending" || row.version !== version)
+      throw Object.assign(Error("Este inventário já foi avaliado. Atualize os dados para ver a decisão."), { status: 409 });
+    const at = new Date().toISOString();
+    const actor = actorFor(req);
+    let revision = null;
+    if (decision === "approved") {
+      const current = one.get();
+      const state = JSON.parse(current.body);
+      const { entries } = stocktakeReviewDetails(row, state);
+      const blocked = entries.filter((entry) => entry.blocked);
+      if (blocked.length) throw Object.assign(Error(`Saldo físico mudou para ${blocked.length} item(ns) após o início da contagem do código. Revise os itens indicados antes de decidir.`), { status: 409 });
+      const day = saoPauloDay(new Date(row.closed));
+      for (const entry of entries) {
+        applyMovement(state, { id, code: entry.code, amount: entry.qty, day, mode: "physical-count" }, at);
+        Object.assign(state.audit.at(-1), { action: "Inventário aprovado", actor });
+      }
+      if (!validBackup(state, pdfCatalog())) throw Object.assign(Error("A atualização do físico é incompatível com o cadastro."), { status: 422 });
+      if (!update.run(JSON.stringify(state), at, current.rev).changes)
+        throw Object.assign(Error("O estoque mudou. Atualize e confira a contagem."), { status: 409 });
+      revision = current.rev + 1;
+      auth.recordAuthor(req, revision, at, "stocktake-approval");
+    }
+    db.prepare(`UPDATE stocktake_reviews SET status=?, decided_at=?, decided_by=?, reason=?, revision=?, request_hash=?
+      WHERE stocktake_id=?`).run(decision, at, actor.nome, reason.trim(), revision, requestHash, id);
+    db.prepare("UPDATE stocktakes SET version=version+1 WHERE id=?").run(id);
+    logStocktake.run(id, actor.nome, decision, null, null, null, reason.trim(), at);
+    db.exec("COMMIT");
+    res.json(publicStocktake({ ...row, version: row.version + 1 }));
   } catch (error) {
     db.exec("ROLLBACK");
     if (!error.status) throw error;
