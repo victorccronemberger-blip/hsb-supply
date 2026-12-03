@@ -916,6 +916,16 @@ export function installAuth(app, db, { bootstrapHash, local, adminSeed }) {
     allowed,
     requirePermission,
     assertAdmin: admin,
+    attentionAssignee(id) {
+      const user = db.prepare("SELECT * FROM users WHERE id=? AND status='active'").get(id);
+      return user && effective(user)["inventory.read"] ? { id: user.id, name: `${user.given_name} ${user.family_name}` } : null;
+    },
+    attentionTeam() {
+      return db.prepare("SELECT * FROM users WHERE status='active' ORDER BY given_name,family_name,id").all()
+        .filter((user) => effective(user)["inventory.read"])
+        .map((user) => ({ id: user.id, name: `${user.given_name} ${user.family_name}`,
+          cargo: ROLES.find((role) => role.id === user.role_id)?.label }));
+    },
     recordAuthor(req, revision, at, kind) {
       db.prepare(
         "INSERT INTO operation_authors(revision,user_id,actor_json,at,kind) VALUES (?,?,?,?,?)",

@@ -5,9 +5,10 @@ import { readFileSync, mkdirSync, existsSync } from "node:fs";
 import { resolve, join, dirname, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { officialSloCatalog, validBackup } from "./validate.js";
+import { officialSloCatalog, validBackup, validCalendarDate } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay,
-  validReceivingMode, validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
+  validReceivingMode, validConferenceNotes, validReceiptInvoices, attentionSourceKey, validAttentionSources,
+  hasReceiptShortfall, stocktakeClosingDifference } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
@@ -312,6 +313,7 @@ app.get("/health", (_, res) =>
     stockPdfVersion: 3,
     operationVersion: 6,
     attentionVersion: 2,
+    stockExceptionsVersion: 1,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
@@ -359,44 +361,86 @@ app.get("/api/attention", (req, res) => {
   const { list } = db.prepare("SELECT json_extract(body, '$.attention') AS list FROM inventory WHERE id=1").get();
   res.json({ items: list ? JSON.parse(list) : [] });
 });
-app.post("/api/attention", express.json({ limit: "4kb" }), (req, res) => {
+app.get("/api/attention/team", (req, res) => {
+  if (auth.requirePermission(req, res, "inventory.read") && auth.requirePermission(req, res, "inventory.write"))
+    res.json({ users: auth.attentionTeam() });
+});
+function verifyAttentionEvidence(req, state, code, source) {
+  if (source.kind === "receipt") {
+    const row = state.receipts.findLast((entry) => entry.code === code && entry.day === source.day &&
+      (entry.event || "principal") === source.event);
+    if (row?.conference === true && row.loaded === source.loaded && hasReceiptShortfall(row))
+      return { kind: "receipt", day: source.day, event: source.event, loaded: source.loaded };
+  } else {
+    const row = stocktakeById.get(draftOwner(req), source.id);
+    if (row && stocktakeReview.get(row.id)?.status === "approved") {
+      const entry = JSON.parse(row.counted).find((item) => item.code === code);
+      if (stocktakeClosingDifference(entry)) return { kind: "stocktake", id: source.id };
+    }
+  }
+  return null;
+}
+app.post("/api/attention", express.json({ limit: "8kb" }), (req, res) => {
   if (!auth.requirePermission(req, res, "inventory.write")) return;
-  const { code, note, done, revision } = req.body ?? {};
-  if (typeof code !== "string" || !/^\d+$/.test(code) ||
-      typeof done !== "boolean" || (note !== undefined && (typeof note !== "string" || note.length > 240)))
-    return res.status(422).json({ message: "Confira o código e escreva uma orientação de até 240 caracteres." });
-  const current = one.get();
-  if (revision !== current.rev)
-    return res.status(409).json({ message: "O estoque mudou em outro aparelho. Recarregue a lista antes de salvar." });
-  const state = JSON.parse(current.body);
-  if (!state.items.some((item) => item.code === code))
-    return res.status(422).json({ message: "Escolha um material com código oficial no cadastro." });
-  state.attention ??= [];
-  const previous = state.attention.find((item) => item.code === code);
-  if (!previous && (done || note === undefined))
-    return res.status(422).json({ message: "Este material ainda não está na lista de Atenção." });
-  const instructions = note?.trim() ?? previous.note;
-  if (previous?.note === instructions && previous.done === done)
-    return res.json({ revision: current.rev, updatedAt: current.updatedAt });
-  const at = new Date().toISOString();
-  const item = { code, note: instructions, done, at };
-  if (previous) Object.assign(previous, item);
-  else state.attention.push(item);
-  const action = done ? "Atenção concluída" : !previous ? "Atenção adicionada" : "Atenção atualizada";
-  state.audit.push({ at, code, action, detail: instructions, actor: actorFor(req) });
+  const { code, note, done, revision, expectedVersion, assigneeId, due, evidence = [] } = req.body ?? {};
+  if (typeof code !== "string" || !/^\d+$/.test(code) || typeof done !== "boolean" ||
+      (note !== undefined && (typeof note !== "string" || note.length > 240)) ||
+      (assigneeId != null && (typeof assigneeId !== "string" || assigneeId.length > 36)) ||
+      (due != null && !validCalendarDate(due)) || !validAttentionSources(evidence) || evidence.length > 5 ||
+      (expectedVersion !== undefined && (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0)))
+    return res.status(422).json({ message: "Confira o material, a orientação, o responsável e o prazo." });
   db.exec("BEGIN IMMEDIATE");
   try {
-    if (!update.run(JSON.stringify(state), at, current.rev).changes) {
-      db.exec("ROLLBACK");
-      return res.status(409).json({ message: "O estoque mudou. Recarregue a lista e tente novamente." });
+    if (!auth.allowed(req, "inventory.write") || ((evidence.length || assigneeId) && !auth.allowed(req, "inventory.read")))
+      throw Object.assign(Error("Seu acesso não permite editar Atenção."), { status: 403 });
+    const current = one.get();
+    const state = JSON.parse(current.body);
+    const fail = (status, message) => { throw Object.assign(Error(message), { status }); };
+    if (!state.items.some((item) => item.code === code)) fail(422, "Escolha um material com código oficial no cadastro.");
+    state.attention ??= [];
+    const previous = state.attention.find((item) => item.code === code);
+    if (!previous && (done || note === undefined)) fail(422, "Este material ainda não está na lista de Atenção.");
+    if (expectedVersion === undefined && revision !== current.rev)
+      fail(409, "O estoque mudou em outro aparelho. Recarregue a lista antes de salvar.");
+    const assignee = assigneeId === undefined || assigneeId === previous?.assignee?.id ? previous?.assignee ?? null :
+      assigneeId === null ? null : auth.attentionAssignee(assigneeId);
+    if (assigneeId && !assignee) fail(422, "Escolha uma pessoa ativa com acesso ao estoque.");
+    const sources = new Map((previous?.sources ?? []).map((source) => [attentionSourceKey(source), source]));
+    for (const hint of evidence) {
+      const key = attentionSourceKey(hint);
+      if (sources.has(key)) continue;
+      const verified = verifyAttentionEvidence(req, state, code, hint);
+      if (!verified) fail(409, "A origem da pendência ficou indisponível. Revise o recebimento ou o inventário antes de vincular.");
+      sources.set(key, verified);
     }
+    if (sources.size > 40) fail(422, "O material já tem 40 referências de acompanhamento.");
+    const instructions = note?.trim() ?? previous.note;
+    const dueDate = due === undefined ? previous?.due ?? null : due;
+    const sameOrientation = previous?.note === instructions && previous.done === done;
+    if (sameOrientation && (previous.assignee?.id ?? null) === (assignee?.id ?? null) &&
+        (previous.due ?? null) === dueDate && (previous.sources?.length ?? 0) === sources.size) {
+      db.exec("COMMIT");
+      return res.json({ revision: current.rev, updatedAt: current.updatedAt, item: previous });
+    }
+    if (expectedVersion !== undefined && expectedVersion !== (previous ? previous.version ?? 1 : 0))
+      fail(409, "Esta pendência mudou em outro aparelho. Revise a versão atual antes de salvar.");
+    const at = new Date(Math.max(Date.now(), (Date.parse(previous?.updatedAt ?? previous?.at) || 0) + 1)).toISOString();
+    const item = { code, note: instructions, done, at: sameOrientation ? previous.at : at, updatedAt: at,
+      version: previous ? (previous.version ?? 1) + 1 : 1, due: dueDate, assignee, sources: [...sources.values()] };
+    const action = done && !previous?.done ? "Atenção concluída" : !previous ? "Atenção adicionada" : "Atenção atualizada";
+    if (previous) Object.assign(previous, item);
+    else state.attention.push(item);
+    state.audit.push({ at, code, action, detail: JSON.stringify({ orientacao: item.note, prazo: item.due,
+      responsavel: item.assignee?.name ?? null, origens: item.sources, concluido: done }), actor: actorFor(req) });
+    if (!update.run(JSON.stringify(state), at, current.rev).changes) fail(409, "O estoque mudou. Tente salvar novamente.");
     auth.recordAuthor(req, current.rev + 1, at, "attention");
     db.exec("COMMIT");
+    res.json({ revision: current.rev + 1, updatedAt: at, item });
   } catch (error) {
     db.exec("ROLLBACK");
-    throw error;
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
   }
-  res.json({ revision: current.rev + 1, updatedAt: at });
 });
 const draftGuard = (req, res, next) => {
   if (auth.requirePermission(req, res, "receipts.import") &&

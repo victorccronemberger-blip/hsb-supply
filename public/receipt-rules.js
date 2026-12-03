@@ -9,6 +9,28 @@ export function receiptResetDay(audit) {
 }
 export const receiptIdentity = (r) =>
   r.day + "|" + r.code + "|" + (r.event || "principal");
+export function latestReceipts(rows) {
+  return [...new Map(rows.map((row) => [receiptIdentity(row), row])).values()];
+}
+export function hasReceiptShortfall(row) {
+  return (Number.isFinite(row.requested) && Number.isFinite(row.confirmed) && row.confirmed < row.requested) ||
+    !!row.invoiceLines?.some((line) => Number.isFinite(line.confirmed) && line.confirmed < line.expected);
+}
+export function stocktakeClosingDifference(entry) {
+  return Number.isFinite(entry?.systemAtClose) && Number.isFinite(entry.qty) ?
+    Number((entry.qty - entry.systemAtClose).toFixed(6)) || 0 : null;
+}
+export const attentionSourceKey = (source) => source.kind === "stocktake" ? `stocktake:${source.id}` :
+  JSON.stringify(["receipt", source.day, source.event, source.loaded]);
+export function validAttentionSources(sources) {
+  if (!Array.isArray(sources) || sources.length > 40) return false;
+  const allowed = sources.every((item) => item && (item.kind === "stocktake" ?
+    typeof item.id === "string" && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(item.id) :
+    item.kind === "receipt" && typeof item.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.day) &&
+      typeof item.event === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(item.event) &&
+      typeof item.loaded === "string" && item.loaded.length <= 32 && Number.isFinite(Date.parse(item.loaded))));
+  return allowed && new Set(sources.map(attentionSourceKey)).size === sources.length;
+}
 export const physicalCountDay = (item) =>
   item?.fCountDay || (item?.fsource === "Manual" ? item.fd : null);
 export const receivingModes = Object.freeze({ mirror: "Espelho", invoice: "Nota fiscal", mixed: "Espelho + notas" });

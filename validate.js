@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
+import { validAttentionSources, validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
 const seed = JSON.parse(
   readFileSync(new URL("./private/initial.json", import.meta.url)),
 );
@@ -27,14 +27,12 @@ function todayInSP() {
   return cachedDate;
 }
 const day = todayInSP;
+export function validCalendarDate(d) {
+  return typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
+    Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
+}
 function validDay(d) {
-  return (
-    typeof d === "string" &&
-    /^\d{4}-\d{2}-\d{2}$/.test(d) &&
-    Number.isFinite(Date.parse(d)) &&
-    new Date(Date.parse(d)).toISOString().slice(0, 10) === d &&
-    d <= day()
-  );
+  return validCalendarDate(d) && d <= day();
 }
 export function validBackup(v, pdfCatalog = []) {
   try {
@@ -65,7 +63,13 @@ export function validBackup(v, pdfCatalog = []) {
       (v.attention === undefined ||
         (Array.isArray(v.attention) && new Set(v.attention.map((entry) => entry.code)).size === v.attention.length &&
           v.attention.every((entry) => codes.has(entry.code) && text(entry.note) &&
-            entry.note.length <= 240 && typeof entry.done === "boolean" && entry.at !== null && ts(entry.at)))) &&
+            entry.note.length <= 240 && typeof entry.done === "boolean" && entry.at !== null && ts(entry.at) &&
+            (entry.version === undefined || (Number.isSafeInteger(entry.version) && entry.version > 0)) &&
+            (entry.updatedAt === undefined || (entry.updatedAt !== null && ts(entry.updatedAt))) &&
+            (entry.due === undefined || entry.due === null || validCalendarDate(entry.due)) &&
+            (entry.assignee === undefined || entry.assignee === null || (text(entry.assignee.id) && entry.assignee.id.length <= 36 &&
+              text(entry.assignee.name) && entry.assignee.name.length <= 201)) &&
+            (entry.sources === undefined || validAttentionSources(entry.sources))))) &&
       seed.items.every((x) => codes.has(x.code)) &&
       (sloCatalog.every((x) => codes.has(x.code)) || sloCatalog.every((x) => !codes.has(x.code))) &&
       v.items.every((x) => {

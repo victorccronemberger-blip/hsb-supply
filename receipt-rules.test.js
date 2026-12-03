@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invoiceReceived, planReceipts, receiptKey, validConferenceNotes, validReceiptInvoices } from "./public/receipt-rules.js";
+import {
+  hasReceiptShortfall, invoiceReceived, latestReceipts, planReceipts, receiptKey, stocktakeClosingDifference,
+  validAttentionSources, validConferenceNotes, validReceiptInvoices,
+} from "./public/receipt-rules.js";
 
 const at = "2026-11-28T12:00:00.000Z";
 const item = () => ({
@@ -36,6 +39,25 @@ test("quantidades de notas são verificadas por material e preservam a origem", 
   assert.equal(validReceiptInvoices({ ...row, invoiceOnly: true }, "mixed", new Set(refs)), true);
   assert.equal(validReceiptInvoices(row, "mirror", new Set(refs)), false);
   assert.notEqual(receiptKey(row), receiptKey({ ...row, invoiceLines: [{ ...invoiceLines[0], number: refs[1] }] }));
+});
+test("acompanhamento considera a última conferência e faltas individuais por nota", () => {
+  const corrected = receipt(100);
+  const partialInvoice = {
+    ...receipt(100), event: "segunda",
+    invoiceLines: [{ expected: 20, confirmed: 15 }, { expected: 80, confirmed: 85 }],
+  };
+  assert.deepEqual(latestReceipts([receipt(0), corrected, partialInvoice]).filter(hasReceiptShortfall), [partialInvoice]);
+  assert.equal(hasReceiptShortfall(receipt(null)), false);
+});
+test("origem do acompanhamento é única e usa o saldo no fechamento do inventário", () => {
+  const source = { kind: "receipt", day: "2026-11-26", event: "principal", loaded: at };
+  const inventory = { kind: "stocktake", id: "4724e777-7869-4748-91ec-0d220d1a3415" };
+  assert.equal(validAttentionSources([source, inventory]), true);
+  assert.equal(validAttentionSources([source, { ...source }]), false);
+  assert.equal(validAttentionSources([{ ...source, loaded: "amanhã" }]), false);
+  assert.equal(stocktakeClosingDifference({ qty: 0.3, systemAtClose: 0.1 + 0.2 }), 0);
+  assert.equal(stocktakeClosingDifference({ qty: 4, systemAtClose: 6 }), -2);
+  assert.equal(stocktakeClosingDifference({ qty: 4, systemAtClose: null }), null);
 });
 test("duas manobras no mesmo dia são entradas independentes", () => {
   const state = { items: [item()], receipts: [] };
