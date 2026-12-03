@@ -895,12 +895,47 @@
         font-weight: 600;
         overflow-wrap: anywhere;
       }
+      .stocktake-panel { color: #172b3b; }
+      .stocktake-actions { margin-bottom: 12px; }
+      .stocktake-actions label, .stocktake-filter { display: grid; gap: 5px; }
+      .stocktake-panel button, .stocktake-panel select, .stocktake-panel input { min-height: 44px; }
+      .stocktake-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 12px 0; }
+      .stocktake-summary div { border-radius: 10px; padding: 12px; background: #eff5fb; }
+      .stocktake-summary strong { display: block; font-size: 21px; }
+      #stocktake-form fieldset { display: grid; gap: 10px; border: 1px solid #d9e3ee; border-radius: 10px; padding: 14px; min-inline-size: 0; }
+      #stocktake-form legend { font-weight: 700; padding-inline: 4px; }
+      #stocktake-form label { display: grid; gap: 5px; min-width: 0; }
+      #stocktake-form input { width: 100%; min-width: 0; font-size: 16px; }
+      #stocktake-suggestions { display: grid; gap: 6px; }
+      #stocktake-suggestions button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+      #stocktake-suggestions:empty, #stocktake-selected:empty, #stocktake-status:empty { display: none; }
+      .stocktake-form-fields { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; }
+      .stocktake-filter { margin: 18px 0 8px; max-width: 300px; }
+      #stocktake-list { display: grid; gap: 8px; margin: 0 0 16px; }
+      .stocktake-line { border: 1px solid #dce5ee; border-radius: 10px; padding: 12px; display: grid; grid-template-columns: 1.35fr 1.4fr 1fr; gap: 12px; align-items: start; }
+      .stocktake-line > div { min-width: 0; overflow-wrap: anywhere; }
+      .stocktake-line strong, .stocktake-line small { display: block; }
+      .stocktake-line p { margin: 5px 0; }
+      .stocktake-line dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 0; }
+      .stocktake-line dt { font-size: 12px; line-height: 1.35; }
+      .stocktake-line dd { margin: 4px 0 0; font-weight: 700; overflow-wrap: anywhere; }
+      .stocktake-tag { display: inline-block; padding: 4px 8px; border-radius: 5px; background: #eef2f6; font-weight: 700; }
+      .stocktake-tag.short { background: #fff1d1; color: #624711; }
+      .stocktake-tag.excess { background: #e4effd; color: #173e70; }
+      .stocktake-tag.ok { background: #e6f3ee; color: #204d3d; }
+      @media (max-width: 680px) {
+        .stocktake-line, .stocktake-form-fields { grid-template-columns: minmax(0,1fr); }
+        .stocktake-summary { font-size: 12px; }
+        .stocktake-summary div { padding: 8px; }
+        .stocktake-actions label { flex-basis: 100%; }
+        .stocktake-actions select { width: 100%; }
+      }
     </style>
     <meta name="theme-color" content="#102d42" />
-    <link rel="manifest" href="/assets/app.webmanifest?v=c6a90cf882edfef1" />
-    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=c6a90cf882edfef1" />
-    <link rel="stylesheet" href="/assets/mobile.css?v=c6a90cf882edfef1" />
-  <script src="/assets/api.js?v=c6a90cf882edfef1"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=c6a90cf882edfef1"></head>
+    <link rel="manifest" href="/assets/app.webmanifest?v=7354be97c88b3179" />
+    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=7354be97c88b3179" />
+    <link rel="stylesheet" href="/assets/mobile.css?v=7354be97c88b3179" />
+  <script src="/assets/api.js?v=7354be97c88b3179"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=7354be97c88b3179"></head>
   <body>
     <aside class="app-sidebar" id="menu">
       <button id="close-menu" class="menu-close" aria-label="Fechar menu">
@@ -922,6 +957,8 @@
       <div class="navtitle">Operação</div>
       <button class="nav" data-view="inventory">
         ▤ <em>Cadastro e estoque</em></button
+      ><button class="nav" data-view="stocktake">
+        ✓ <em>Inventário físico</em></button
       ><button class="nav" data-view="attention">
         ◇ <em>Atenção</em></button
       ><button class="nav" data-view="batch">
@@ -992,6 +1029,6 @@
       type="file"
       accept=".json,application/json"
     />
-    <script src="/assets/zxing-browser.min.js?v=c6a90cf882edfef1" defer></script><script src="/assets/camera.js?v=c6a90cf882edfef1" defer></script><script src="/assets/bootstrap.js?v=c6a90cf882edfef1" defer></script>
+    <script src="/assets/zxing-browser.min.js?v=7354be97c88b3179" defer></script><script src="/assets/camera.js?v=7354be97c88b3179" defer></script><script src="/assets/bootstrap.js?v=7354be97c88b3179" defer></script>
   </body>
 </html>
