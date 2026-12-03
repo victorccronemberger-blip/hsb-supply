@@ -308,6 +308,7 @@ app.get("/health", (_, res) =>
     attentionVersion: 2,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
+    stocktakePhotoSearchVersion: 1,
   }),
 );
 app.use(
@@ -603,7 +604,8 @@ app.get("/api/admin/stocktakes", (req, res) => {
   if (!["pending", "approved", "rejected"].includes(status) || typeof offset !== "string" || !/^\d{1,8}$/.test(offset))
     return res.sendStatus(422);
   const sessions = db.prepare(`SELECT s.id, s.started, s.closed, s.operator, json_array_length(s.counted) AS count,
-    r.status, r.decided_at AS decidedAt, r.decided_by AS decidedBy
+    r.status, r.decided_at AS decidedAt, r.decided_by AS decidedBy,
+    (SELECT count(*) FROM stocktake_photos p WHERE p.stocktake_id=s.id AND p.status='pending') AS pendingPhotos
     FROM stocktake_reviews r JOIN stocktakes s ON s.id=r.stocktake_id
     WHERE r.status=? ORDER BY s.closed DESC, s.id DESC LIMIT 25 OFFSET ?`).all(status, Number(offset));
   const { total } = db.prepare("SELECT count(*) AS total FROM stocktake_reviews WHERE status=?").get(status);
@@ -620,16 +622,20 @@ app.get("/api/admin/stocktakes/:id/catalog", (req, res) => {
   const row = adminStocktake.get(req.params.id);
   if (!row) return res.sendStatus(404);
   const normalize = (text) => String(text ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim();
-  if (typeof req.query.q !== "string" || req.query.q.length > 120) return res.sendStatus(422);
+  const { offset = "0" } = req.query;
+  if (typeof req.query.q !== "string" || req.query.q.length > 120 || typeof offset !== "string" || !/^\d{1,8}$/.test(offset))
+    return res.sendStatus(422);
   const query = normalize(req.query.q);
-  if (!query) return res.json({ items: [] });
+  if (!query) return res.json({ items: [], total: 0 });
   const snapshot = JSON.parse(db.prepare("SELECT snapshot FROM stocktake_photo_references WHERE stocktake_id=?").get(row.id)?.snapshot ?? "{}");
   const counted = new Map(JSON.parse(row.counted).map((entry) => [entry.code, entry.qty]));
-  const items = JSON.parse(one.get().body).items.filter((item) => Object.hasOwn(snapshot, item.code) &&
+  const found = JSON.parse(one.get().body).items.filter((item) => Object.hasOwn(snapshot, item.code) &&
     (item.code.startsWith(query) || normalize(item.name).includes(query) || normalize(item.p12).includes(query)))
-    .sort((a, b) => Number(b.code === query) - Number(a.code === query)).slice(0, 18)
+    .sort((a, b) => Number(b.code === query) - Number(a.code === query));
+  const start = Number(offset);
+  const items = found.slice(start, start + 18)
     .map(({ code, name, p12, segment }) => ({ code, name, p12, segment, counted: counted.get(code) ?? null }));
-  res.json({ items });
+  res.json({ items, total: found.length });
 });
 app.get("/api/admin/stocktakes/:id/photos/:photoId", (req, res) => {
   if (!requireStocktakeAdmin(req, res)) return;
