@@ -926,6 +926,16 @@ export function installAuth(app, db, { bootstrapHash, local, adminSeed }) {
         .map((user) => ({ id: user.id, name: `${user.given_name} ${user.family_name}`,
           cargo: ROLES.find((role) => role.id === user.role_id)?.label }));
     },
+    conferenceColleagues(current, selected) {
+      const candidates = selected ? [db.prepare("SELECT * FROM users WHERE id=? AND status='active' AND must_change_password=0").get(selected)] :
+        db.prepare("SELECT * FROM users WHERE status='active' AND must_change_password=0 ORDER BY given_name,family_name,id").all();
+      return candidates.filter((user) => {
+        if (!user || user.id === current) return false;
+        const permissions = effective(user);
+        return permissions["receipts.import"] && permissions["inventory.read"];
+      }).map((user) => ({ id: user.id, name: `${user.given_name} ${user.family_name}`,
+        cargo: ROLES.find((role) => role.id === user.role_id)?.label }));
+    },
     recordAuthor(req, revision, at, kind) {
       db.prepare(
         "INSERT INTO operation_authors(revision,user_id,actor_json,at,kind) VALUES (?,?,?,?,?)",

@@ -37,6 +37,10 @@ Confirme o login HTTPS, a quantidade de materiais, a abertura do espelho pelo se
 
 ## Regras de movimentação e conferência
 
+Durante a conferência, abra **Transferir checklist para um colega**, escolha a pessoa e confirme. Ela encontra a checklist em **Retomar conferência**, com as verificações já feitas, o espelho original, as notas vinculadas e o recado opcional. Se a resposta do envio demorar, use **Verificar transferência** para consultar a mesma operação. O lançamento no físico acontece ao finalizar a conferência.
+
+Se a conexão cair com a checklist aberta, o Cyara guarda as alterações na sessão daquela aba e tenta sincronizá-las quando a conexão retorna. Aguarde **Rascunho salvo na sua conta** antes de fechar a aba ou trocar de aparelho.
+
 A coluna Confirmação do espelho representa a entrada efetivamente recebida. Uma entrada de 50 sobre saldos sistêmico de 100 e físico de 80 resulta em sistêmico de 100 e físico de 130. A referência sistêmica vem do PDF ou de um lançamento sistêmico autorizado. O saldo sistêmico e o físico mantêm suas próprias datas. Contagens absolutas posteriores à entrada têm precedência no campo contado.
 
 A importação calcula toda a carga antes de aplicá-la. O backend repete o cálculo a partir dos registros armazenados e rejeita saldos incompatíveis. Reimportar a versão atual conserva o estado. Uma revisão aplica a diferença entre as quantidades confirmadas, incluindo correções para zero. Informe o identificador da manobra antes de selecionar o arquivo. Use principal para a primeira manobra e um identificador diferente para outra entrada independente do mesmo dia. Uma revisão deve repetir o identificador da manobra original. O histórico e o XLSX exibem esse identificador.

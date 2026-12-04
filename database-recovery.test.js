@@ -73,14 +73,23 @@ test("banco ativo restaura a operação completa sem duplicar movimentos ou sess
   const workbookBytes = Buffer.from(await makeXlsx([{ name: "Manobra", headers: ["Código", "Quantidade"], rows: [[code, 5]] }]).arrayBuffer());
   const upload = await request("/api/conference-workbooks", { cookie: worker, bytes: workbookBytes });
   const { digest } = await upload.json();
-  async function draft(event, confirmed) {
-    const row = { code, day, event, name: item.name, segment: item.segment, file, workbook: digest, confirmed, requested: 5,
+  async function draft(event, confirmed, workbook = digest) {
+    const row = { code, day, event, name: item.name, segment: item.segment, file, workbook, confirmed, requested: 5,
       invoiceLines: [{ number: "009812", expected: 5, confirmed }], conference: true, saldo: null, location: "", unit: "", ofr: "", index: "" };
     const saved = await operation("/api/conference-drafts", { day, event, version: 0,
       draft: { date: day, file, mode: "mixed", notes: ["009812"], recs: [row] } });
     return { day, event, key: randomUUID(), version: saved.version };
   }
-  const pending = await draft("pendente", null);
+  const secondBytes = Buffer.from(await makeXlsx([{ name: "Manobra", headers: ["Código", "Quantidade"], rows: [[code, 6]] }]).arrayBuffer());
+  const second = await (await request("/api/conference-workbooks", { cookie: worker, bytes: secondBytes })).json();
+  const pending = await draft("pendente", null, second.digest);
+  const handoff = { day, event: pending.event, version: pending.version, key: randomUUID(), recipient: member.id, note: "Conferir a caixa." };
+  const draftPath = `/api/conference-drafts?day=${day}&event=${pending.event}`;
+  const pendingBody = await (await request(draftPath, { cookie: worker })).json();
+  const transferred = await operation("/api/conference-handoffs", handoff);
+  await request(draftPath, { cookie: worker, expected: 404 });
+  await request("/api/conference-drafts", { cookie: worker, data: { day, event: pending.event, version: 0, draft: pendingBody.draft }, expected: 409 });
+  await request("/api/conference-handoffs", { cookie: worker, data: { ...handoff, note: "Outra transferência" }, expected: 409 });
   const committed = await draft("fechada", 4);
   const finish = await operation("/api/conference-finish", committed);
   await operation("/api/attention", { code, note: "Localizar o volume restante", done: false, due: day, expectedVersion: 0,
@@ -128,8 +137,13 @@ test("banco ativo restaura a operação completa sem duplicar movimentos ou sess
   const memberProfile = await (await request("/api/me", { cookie: memberCookie })).json();
   assert.equal(memberProfile.user.id, member.id);
   assert.equal(memberProfile.permissions["inventory.write"], false);
-  const restoredDraft = await (await request(`/api/conference-drafts?day=${day}&event=${pending.event}`, { cookie: worker })).json();
-  assert.equal(restoredDraft.version, pending.version);
+  const restoredDraft = await (await request(draftPath, { cookie: memberCookie })).json();
+  assert.equal(restoredDraft.version, transferred.version);
+  assert.equal(restoredDraft.draft.handoff.note, handoff.note);
+  const originalPending = await request(`/api/conference-workbooks/${second.digest}`, { cookie: memberCookie });
+  assert.deepEqual(Buffer.from(await originalPending.arrayBuffer()), secondBytes);
+  assert.deepEqual(await operation("/api/conference-handoffs", handoff), transferred);
+  assert.deepEqual((await (await request("/api/conference-drafts", { cookie: memberCookie })).json()).drafts.map((entry) => entry.event), [pending.event]);
   const details = await (await request(reviewPath, { cookie: admin })).json();
   const restoredPhoto = await request(`${reviewPath}/photos/${details.photos[0].id}`, { cookie: admin });
   assert.deepEqual(Buffer.from(await restoredPhoto.arrayBuffer()), jpeg);

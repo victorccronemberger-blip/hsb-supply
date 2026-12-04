@@ -31,6 +31,10 @@ export function validCalendarDate(d) {
   return typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) &&
     Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
 }
+function validConferenceHandoff(value) {
+  return value && [value.from, value.to].every((name) => typeof name === "string" && name.length > 0 && name.length <= 201) &&
+    typeof value.at === "string" && Number.isFinite(Date.parse(value.at));
+}
 function validDay(d) {
   return validCalendarDate(d) && d <= day();
 }
@@ -119,6 +123,7 @@ export function validBackup(v, pdfCatalog = []) {
           (r.invoiceLines === undefined || (r.receivingMode !== undefined && Array.isArray(r.invoiceLines))) &&
           (r.invoiceOnly === undefined || r.receivingMode === "mixed") &&
           (r.conferenceNotes === undefined || (r.receivingMode !== undefined && validConferenceNotes(r.conferenceNotes))) &&
+          (r.conferenceHandoff === undefined || (r.conference && validConferenceHandoff(r.conferenceHandoff))) &&
           (r.workbook === undefined || (r.conference === true && typeof r.workbook === "string" && /^[a-f0-9]{64}$/.test(r.workbook))) &&
           (r.afterPhysicalCount === undefined ||
             (r.afterPhysicalCount === true && r.conference === true)) &&
