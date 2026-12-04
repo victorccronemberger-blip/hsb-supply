@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { hashPassword, ROLES } from "./auth.js";
 import { saoPauloDay } from "./movement-rules.js";
+import { physicalCountDay } from "./public/receipt-rules.js";
 
 test("50 sessões e manobras concorrentes com confirmação idempotente", { timeout: 120000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "cyara-50-"));
@@ -119,10 +120,54 @@ test("50 sessões e manobras concorrentes com confirmação idempotente", { time
       initial.data.audit.filter((event) => event.action === "Entrada de recebimento").length, 102);
     const fresh = new DatabaseSync(join(dir, "supply.sqlite"));
     assert.equal(fresh.prepare("SELECT count(DISTINCT user_id) AS total FROM operation_authors WHERE kind='conference'").get().total, 50);
-    const deny = fresh.prepare("INSERT INTO user_permissions (user_id,permission,allowed) VALUES (?,?,0)");
+    const administrator = users.at(-1);
+    fresh.prepare("UPDATE users SET is_admin=1 WHERE id=?").run(administrator.id);
+    fresh.close();
+    const adminLogin = await request("/admin/login", null, { matricula: administrator.matricula, password });
+    assert.equal(adminLogin.status, 204);
+    const admin = { cookie: adminLogin.headers.get("set-cookie").split(";")[0] };
+    const sharedEvent = "equipe-50";
+    const invoice = "543998";
+    const materials = final.data.items.slice(2).filter((item) =>
+      /^\d{1,8}$/.test(item.code) && physicalCountDay(item) !== day).slice(0, users.length);
+    assert.equal(materials.length, 50);
+    const recs = materials.map((item) => ({ ...row(item, sharedEvent, null),
+      invoiceLines: [{ number: invoice, expected: 1, confirmed: null }] }));
+    const prepared = await request("/api/admin/prep/conference-drafts", admin, { day, event: sharedEvent, version: 0,
+      draft: { date: day, file, mode: "invoice", notes: [invoice], recs } });
+    assert.equal(prepared.status, 200, await prepared.clone().text());
+    const activation = await request("/api/admin/conference-global", admin, { day, event: sharedEvent, version: 1 });
+    assert.equal(activation.status, 200, await activation.clone().text());
+    const { id: globalId } = (await activation.json()).active;
+    const shared = await Promise.all(users.map(async (user, index) => {
+      const startTime = performance.now();
+      const response = await request("/api/conference-global/lines", user, { id: globalId, key: randomUUID(),
+        code: materials[index].code, note: invoice, before: null, confirmed: 1 });
+      assert.equal(response.status, 200, await response.clone().text());
+      return performance.now() - startTime;
+    }));
+    const progress = await request("/api/conference-global", users[1]).then((response) => response.json());
+    assert.equal(progress.active.done, 50);
+    assert.equal((await state()).revision, final.revision);
+    const closing = { day, event: sharedEvent, version: progress.active.version, globalId, key: randomUUID() };
+    assert.equal((await request("/api/conference-finish", users[1], closing)).status, 403);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await request("/api/admin/prep/conference-finish", admin, closing);
+      assert.equal(response.status, 200, await response.clone().text());
+      assert.equal((await response.json()).revision, final.revision + 1);
+    }
+    const afterShared = await state();
+    const afterByCode = new Map(afterShared.data.items.map((item) => [item.code, item]));
+    for (const item of materials) {
+      assert.equal(afterByCode.get(item.code).f, (item.f ?? 0) + 1, item.code);
+      assert.equal(afterByCode.get(item.code).s, item.s, item.code);
+    }
+    t.diagnostic(`P95 local de 50 confirmações na mesma manobra global: ${p95(shared)} ms.`);
+    const permissions = new DatabaseSync(join(dir, "supply.sqlite"));
+    const deny = permissions.prepare("INSERT INTO user_permissions (user_id,permission,allowed) VALUES (?,?,0)");
     deny.run(users[0].id, "receipts.import");
     deny.run(users[1].id, "inventory.read");
-    fresh.close();
+    permissions.close();
     assert.equal((await request("/api/conference-finish", users[0], operations[0])).status, 403);
     assert.equal((await request("/api/conference-finish", users[1], operations[1])).status, 403);
     t.diagnostic(`P95 local de 50 logins: ${p95(timings)} ms. P95 de 50 fechamentos: ${p95(commits.map(({ elapsed }) => elapsed))} ms.`);

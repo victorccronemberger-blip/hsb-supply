@@ -2603,7 +2603,7 @@ async function generateConferenceWorkbook(file) {
   }
 }
 function openConferenceCritical() {
-  if (window.parent !== window) window.parent.location.hash = "module/critical";
+  if (window.parent !== window && !adminConferencePrep) window.parent.location.hash = "module/critical";
   else navigate("critical");
 }
 function openConferenceNS(index = 0) {
@@ -2615,7 +2615,8 @@ function openConferenceNS(index = 0) {
 }
 function returnToConference() {
   const report = emailDraft?.saved ? conferenceReportKey(emailDraft) : "";
-  if (window.parent !== window) window.parent.location.hash = "module/conference?" + new URLSearchParams({ report });
+  if (window.parent !== window && !adminConferencePrep && !globalConferenceMode)
+    window.parent.location.hash = "module/conference?" + new URLSearchParams({ report });
   else navigate("conference", { report });
 }
 function openConferenceFile() {
@@ -4905,16 +4906,19 @@ async function emailLoad(f) {
     render();
   }
 }
-function emailRows() {
+function emailDocumentRows() {
   if (!emailDraft) return [];
-  const a = emailDraft.recs.flatMap((row) => {
+  return emailDraft.recs.flatMap((row) => {
     if (!row.receivingMode) return [row];
     const notes = row.invoiceLines ?? [];
     const perNote = notes.map((line) => ({ ...row, requested: line.expected, confirmed: line.confirmed, invoiceReference: line.number, documentSource: "NF" }));
     if (row.receivingMode === "invoice" || row.invoiceOnly) return perNote;
     if (notes.length && (row.requested === null || row.requested === invoiceSum(notes, "expected"))) return perNote;
     return [...perNote, { ...row, invoiceReference: "", documentSource: "Espelho" }];
-  }).filter(
+  });
+}
+function emailRows() {
+  const a = emailDocumentRows().filter(
     (r) =>
       emailOFR(r) === "Não atendido" ||
       (emailPartial && emailOFR(r) === "Parcialmente atendido"),
@@ -5208,7 +5212,11 @@ function focusNSPreview() {
   $("ns-preview-title")?.focus({ preventScroll: true });
 }
 function emailView() {
-  let p = emailDraft;
+  const p = emailDraft;
+  const documents = emailDocumentRows();
+  const shortages = documents.filter((row) => emailOFR(row) === "Não atendido");
+  const partials = documents.filter((row) => emailOFR(row) === "Parcialmente atendido");
+  const affectedNotes = new Set([...shortages, ...partials].map(emailNF).filter(Boolean));
   const saved = savedConferences();
   const picker = saved.length > 1
     ? `<div class="actions ns-conference-actions"><label>Conferência gravada
@@ -5227,7 +5235,7 @@ function emailView() {
     `<div class="drop hideprint" id="email-drop"><p>Arquivo .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Carregar espelho para o NS"}</button>${emailError ? `<p class="redtext" role="alert">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></details>` +
     (p ? attentionBanner(attentionMatches(p.recs)) : "") +
     (p
-      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? (hasAccess("receipts.import") ? '<button class="btn" onclick="returnToConference()">Voltar à conferência</button>' : "") : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><p id="email-stock-status" role="status"></p><div class="actions" style="margin:12px 0"><button type="button" class="btn" onclick="refreshEmailStock(this)">Atualizar saldos</button><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
+      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Materiais", p.recs.length, "Códigos na manobra")}${kpi("Não atendidos", shortages.length, "Linhas por documento", "red")}${kpi("Parciais", partials.length, "Linhas por documento", "gold")}${kpi("Notas fiscais", affectedNotes.size, "Com falta total ou parcial")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? (hasAccess("receipts.import") ? '<button class="btn" onclick="returnToConference()">Voltar à conferência</button>' : "") : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><p id="email-stock-status" role="status"></p><div class="actions" style="margin:12px 0"><button type="button" class="btn" onclick="refreshEmailStock(this)">Atualizar saldos</button><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')
   );
 }
