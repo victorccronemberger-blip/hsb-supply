@@ -274,6 +274,7 @@ function metric(label, n) {
 }
 const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay,
   receivingModes, invoiceReference, validConferenceNotes, validReceiptInvoices, invoiceQuantity, invoiceSum, invoiceReceived,
+  reconcileConference, conferenceDocumentIssue, receiptPdfIdentity,
   latestReceipts, hasReceiptShortfall, stocktakeClosingDifference, attentionSourceKey, validAttentionSources } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
@@ -1793,7 +1794,8 @@ function conferenceInvoicePanel(readOnly) {
       const count = counts.get(note) ?? 0;
       const source = sources.get(note);
       return `<li><span><strong>NF ${esc(note)}</strong> · ${count ? `${count} item(ns)` : "Aguardando vínculo"}${source ? ` · PDF controle ${esc(source.control)}` : ""}</span>
-        ${!readOnly && !count ? `<button type="button" class="btn" onclick="removeConferenceInvoice(${index})" aria-label="Remover NF ${esc(note)}">Remover</button>` : ""}</li>`;
+        ${!readOnly && source ? `<button type="button" class="btn" onclick="removeConferencePdfNote(${index})">Retirar PDF da NF ${esc(note)}</button>` :
+          !readOnly && !count ? `<button type="button" class="btn" onclick="removeConferenceInvoice(${index})" aria-label="Remover NF ${esc(note)}">Remover</button>` : ""}</li>`;
     }).join("")}</ul>` : ""}
     ${!readOnly && notes.length ? `${conferenceDraft.mode === "mixed" ? '<details data-invoice-item-picker><summary>Adicionar item de uma NF</summary>' : ""}<form class="invoice-inline invoice-new-item" onsubmit="addConferenceInvoiceItem(event)">
       <label>Nota do item<select name="invoice" required>${conferenceInvoiceOptions(notes, conferenceInvoiceFilter)}</select></label>
@@ -1816,11 +1818,13 @@ function conferenceRowInputs(row, readOnly) {
     ${row.priorMirrorConfirmation !== undefined ? `<p class="substitute-info">Já conferido com o espelho: ${fmt(row.priorMirrorConfirmation)}. Distribua esse total entre as notas conforme a entrega.</p>` : ""}
     <p data-invoice-mismatch class="attention-alert" ${mismatch ? "" : "hidden"}>${mismatch}</p>
     ${lines.map((line, index) => (!noteFilter || noteFilter === line.number) ? `<div class="invoice-line">
-      <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${structural ? "" : "readonly"} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
+      <strong>NF ${esc(line.number)}${line.unit ? " · " + esc(line.unit) : ""}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${structural && !line.pdf ? "" : "readonly"} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
       <label>Recebido na NF<input data-invoice-received="${index}" aria-label="Recebido ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.confirmed ?? ""}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.value)"></label></div>
       <label class="conference-missing"><input data-invoice-missing="${index}" type="checkbox" ${verify} ${line.confirmed === 0 ? "checked" : ""} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.checked?'0':'')"> Faltou nesta NF</label>
+      <small class="invoice-quantity-feedback" data-invoice-feedback="${index}">${quantityDifferenceText(line)}</small>
       ${globalEditor(row.code, line.number)}
-      ${structural ? `<button type="button" class="btn" onclick="unlinkConferenceInvoice('${code}',${index})">Desvincular NF ${esc(line.number)}</button>` : ""}</div>` : "").join("")}` :
+      ${structural && line.pdf && invoiceSum(line.pdf.lines, "quantity") !== line.expected ? `<button type="button" class="btn" onclick="restoreDeclaredFromPdf('${code}',${index})">Repor quantidade do PDF</button>` : ""}
+      ${structural && !line.pdf ? `<button type="button" class="btn" onclick="unlinkConferenceInvoice('${code}',${index})">Desvincular NF ${esc(line.number)}</button>` : ""}</div>` : "").join("")}` :
     `<label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${code}" ${verify} value="${row.confirmed ?? ""}" onchange="conferenceSet('${code}',this.value)"></label>
     <label class="conference-missing"><input type="checkbox" ${verify} ${row.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${code}',this.checked)"> Faltou</label>${globalEditor(row.code)}`;
   return `<div class="conference-inputs">${allocation}${structural && outstanding.length && conferenceDraft.mode === "mixed" ?
@@ -1831,6 +1835,12 @@ function conferenceRowInputs(row, readOnly) {
 }
 function conferenceInvoiceTotal(row) {
   return `${fmt(row.confirmed)} recebidos no total · ${row.invoiceLines.filter((line) => line.confirmed !== null).length}/${row.invoiceLines.length} notas conferidas`;
+}
+function quantityDifferenceText(line) {
+  if (line.confirmed === null) return "";
+  const difference = Number((line.expected - line.confirmed).toFixed(6));
+  return difference > 0 ? `Faltam ${preciseQty.format(difference)} nesta NF` : difference < 0 ?
+    `Sobram ${preciseQty.format(-difference)} nesta NF` : "Quantidade conferida";
 }
 function conferenceInvoiceMismatch(row) {
   const expected = invoiceSum(row.invoiceLines ?? [], "expected");
@@ -1896,7 +1906,10 @@ async function readInvoicePdf(input) {
         if (current !== "conference" || origin !== conferenceDraft) return;
         if (invoicePdfPreview.some((entry) => entry.reference === note.reference) || conferenceDraft?.notes?.includes(note.reference))
           throw Error(`NF ${note.reference} já selecionada nesta conferência.`);
-        const seen = activeReceipts().find((row) => row.invoiceLines?.some((line) => line.pdf?.digest === note.digest || line.number === note.reference));
+        const identity = receiptPdfIdentity({ number: note.reference, pdf: note });
+        if (activeReceipts().some((row) => row.invoiceLines?.some((line) => line.pdf?.digest === note.digest || receiptPdfIdentity(line) === identity)))
+          throw Error(`NF ${note.reference} já registrada em uma conferência fechada. Consulte o histórico.`);
+        const seen = activeReceipts().find((row) => row.invoiceLines?.some((line) => line.number === note.reference));
         invoicePdfPreview.push({ ...note, filename: file.name, seen: seen ? { day: seen.day, event: seen.event } : null });
       } catch (error) {
         invoicePdfErrors.push(`${file.name} · ${error.message}`);
@@ -1938,9 +1951,9 @@ function applyInvoicePdf() {
     const previousLines = target.invoiceLines ?? [];
     const prior = row && !previousLines.length ? row.confirmed : null;
     if (prior !== null && incidences.get(item.code) > 1) target.priorMirrorConfirmation = prior;
-    target.invoiceLines = [...previousLines, { number: note.reference, expected: item.quantity,
+    target.invoiceLines = [...previousLines, { number: note.reference, expected: item.quantity, unit: item.unit,
       confirmed: incidences.get(item.code) === 1 ? prior : null,
-      pdf: { digest: note.digest, control: note.control, issuedAt: note.issuedAt, lines: item.lines } }];
+      pdf: { digest: note.digest, control: note.control, issuedAt: note.issuedAt, itemCount: note.items.length, lineCount: note.lineCount, lines: item.lines } }];
     target.confirmed = invoiceReceived(target.invoiceLines);
     if (mode === "invoice" || target.invoiceOnly) target.requested = invoiceSum(target.invoiceLines, "expected");
     if (!validReceiptInvoices(target, mode, noteSet)) return setInvoicePdfStatus(`Não foi possível combinar a nota com o código ${item.code}. Confira as quantidades.`);
@@ -1949,6 +1962,8 @@ function applyInvoicePdf() {
       existing.set(item.code, target);
     }
   }
+  const documentIssue = conferenceDocumentIssue(draft.recs, selected.map((note) => note.reference));
+  if (documentIssue) return setInvoicePdfStatus(documentIssue.message);
   if (draft.recs.length > 10000) return setInvoicePdfStatus("A checklist excederia 10 mil materiais.");
   conferenceDraft = conferenceDraft ? Object.assign(conferenceDraft, draft) : draft;
   receiptEvent = event;
@@ -2040,6 +2055,8 @@ function linkConferenceInvoice(event, code) {
   event.preventDefault();
   if (conferenceLocked()) return;
   const form = new FormData(event.target), number = form.get("invoice"), expected = asNum(form.get("expected"));
+  if (conferenceDraft.recs.some((entry) => entry.invoiceLines?.some((line) => line.number === number && line.pdf)))
+    return conferenceMessage("Esta NF veio de PDF. Para corrigir os itens, retire a nota inteira e importe o documento certo.");
   const row = conferenceDraft.recs.find((item) => item.code === code);
   const lines = row?.invoiceLines ?? [];
   if (!row || !conferenceDraft.notes.includes(number) || lines.some((line) => line.number === number) || lines.length >= 100 || !invoiceQuantity(expected))
@@ -2072,6 +2089,8 @@ function addConferenceInvoiceItem(event) {
   if (conferenceLocked()) return;
   const item = map.get(conferenceInvoiceMaterial), form = new FormData(event.target);
   const number = form.get("invoice"), expected = asNum(form.get("expected"));
+  if (conferenceDraft.recs.some((row) => row.invoiceLines?.some((line) => line.number === number && line.pdf)))
+    return conferenceMessage("Esta NF veio de PDF. Para corrigir os itens, retire a nota inteira e importe o documento certo.");
   if (!item || !conferenceDraft.notes.includes(number) || !invoiceQuantity(expected)) return conferenceMessage("Escolha o material, a NF e a quantidade declarada.");
   const existing = conferenceDraft.recs.find((row) => row.code === item.code);
   const row = existing ?? { day: conferenceDraft.date, event: conferenceEvent(conferenceDraft), file: conferenceDraft.file, code: item.code,
@@ -2093,6 +2112,7 @@ function editConferenceInvoiceLine(code, index, field, value) {
   if (conferenceLocked()) return conferenceRefresh();
   const row = conferenceDraft.recs.find((item) => item.code === code);
   const line = row?.invoiceLines?.[index];
+  if (line?.pdf && field === "expected") return conferenceRefresh();
   const amount = asNum(value);
   const pending = field === "confirmed" && value === "";
   if (!line || !["expected", "confirmed"].includes(field) || (!pending && !invoiceQuantity(amount))) {
@@ -2107,11 +2127,22 @@ function editConferenceInvoiceLine(code, index, field, value) {
   conferenceStore();
   conferenceUpdateProgress(code);
 }
+function restoreDeclaredFromPdf(code, index) {
+  if (globalConferenceMode || conferenceLocked()) return;
+  const row = conferenceDraft.recs.find((entry) => entry.code === code);
+  const line = row?.invoiceLines?.[index];
+  if (!line?.pdf || !confirm(`Repor a quantidade original da NF ${line.number} para o código ${code}?`)) return;
+  const lines = row.invoiceLines.map((entry, position) =>
+    position === index ? { ...line, expected: invoiceSum(line.pdf.lines, "quantity") } : entry);
+  if (!saveInvoiceLines(row, lines)) return;
+  conferenceStore();
+  conferenceRefresh();
+}
 function unlinkConferenceInvoice(code, index) {
   if (conferenceLocked()) return;
   const row = conferenceDraft.recs.find((item) => item.code === code);
   const line = row?.invoiceLines?.[index];
-  if (!line || !confirm(`Desvincular o código ${code} da NF ${line.number}?`)) return;
+  if (!line || line.pdf || !confirm(`Desvincular o código ${code} da NF ${line.number}?`)) return;
   const lines = row.invoiceLines.filter((_, i) => i !== index);
   if (lines.length) saveInvoiceLines(row, lines);
   else if (conferenceDraft.mode === "invoice" || row.invoiceOnly) conferenceDraft.recs = conferenceDraft.recs.filter((item) => item !== row);
@@ -2121,6 +2152,30 @@ function unlinkConferenceInvoice(code, index) {
   }
   conferenceStore();
   conferenceRefresh();
+}
+function removeConferencePdfNote(index) {
+  if (globalConferenceMode || conferenceLocked()) return;
+  const note = conferenceDraft?.notes?.[index];
+  if (!note || !conferenceDraft.recs.some((row) => row.invoiceLines?.some((line) => line.number === note && line.pdf))) return;
+  if (!confirm(`Retirar a NF ${note} e suas conferências? Materiais do espelho sem outra nota voltarão a pendente.`)) return;
+  conferenceDraft.recs = conferenceDraft.recs.filter((row) => {
+    if (!row.invoiceLines?.some((line) => line.number === note)) return true;
+    const lines = row.invoiceLines.filter((line) => line.number !== note);
+    if (lines.length) {
+      saveInvoiceLines(row, lines);
+      return true;
+    }
+    if (conferenceDraft.mode === "invoice" || row.invoiceOnly) return false;
+    delete row.invoiceLines;
+    delete row.priorMirrorConfirmation;
+    row.confirmed = null;
+    return true;
+  });
+  conferenceDraft.notes = conferenceDraft.notes.filter((number) => number !== note);
+  if (conferenceInvoiceFilter === note) conferenceInvoiceFilter = "";
+  conferenceStore();
+  conferenceRefresh();
+  conferenceMessage(`NF ${note} retirada da preparação.`);
 }
 function conferenceMaterialLinks(code) {
   if (!map.has(code)) return "";
@@ -2194,6 +2249,7 @@ function conferenceUpdateProgress(code) {
     mismatch.hidden = !mismatch.textContent;
     for (const field of row.querySelectorAll("[data-invoice-received]")) field.value = item.invoiceLines[field.dataset.invoiceReceived].confirmed ?? "";
     for (const field of row.querySelectorAll("[data-invoice-missing]")) field.checked = item.invoiceLines[field.dataset.invoiceMissing].confirmed === 0;
+    for (const field of row.querySelectorAll("[data-invoice-feedback]")) field.textContent = quantityDifferenceText(item.invoiceLines[field.dataset.invoiceFeedback]);
     return;
   }
   row.querySelector("input[type=checkbox]").checked = item.confirmed === 0;
@@ -2206,7 +2262,9 @@ async function conferenceLoad(input) {
   conferenceMessage("Lendo a planilha…");
   try {
     const event = $("receipt-event").value.trim() || "principal";
-    const data = await readManobra(file, event, true);
+    const data = await readManobra(file, event, true, true);
+    conferenceConfirmationColumn(data);
+    delete data.parts;
     await refreshMirrorAttention();
     if (current !== "conference") return;
     if (conferenceDraft && !conferenceBlockReason(conferenceDraft)) {
@@ -2295,9 +2353,12 @@ async function confirmConferenceFinish(payload) {
   toast("Conferência salva e confirmada pelo servidor.");
 }
 async function conferenceFinish() {
-  if (conferenceSaving || conferenceTransferPending || failed || dirty) return;
+  if (conferenceSaving || conferenceLoading || conferenceTransferPending || failed || dirty) return;
   if (globalConferenceMode && (!canManageGlobal() || globalPending || (!globalSession && !conferenceFinishPending))) return;
   let payload = conferenceFinishPending;
+  if (!payload && (invoicePdfBusy || invoicePdfPreview.length)) {
+    return conferenceMessage("Revise e inclua ou descarte os PDFs pendentes antes de finalizar.");
+  }
   if (!payload && (!conferenceDraft?.recs.length || conferenceDraft.recs.some((row) => row.confirmed === null))) {
     conferenceMessage("Confira todos os itens antes de finalizar.");
     return;
@@ -2311,7 +2372,18 @@ async function conferenceFinish() {
     if (!payload) {
       const draft = conferenceDraft;
       const { recs } = draft;
-      if (!confirm("Finalizar a conferência e somar as quantidades recebidas ao saldo físico? Itens marcados como faltou registram zero recebido.")) return;
+      const issue = conferenceDocumentIssue(recs, draft.notes ?? []);
+      if (issue) return conferenceMessage(issue.message);
+      if (conferenceNeedsWorkbook(draft)) {
+        const original = retainedConferenceWorkbook?.date === draft.date &&
+          retainedConferenceWorkbook.event === conferenceEvent(draft) ? retainedConferenceWorkbook.file : null;
+        if (!original || globalConferenceMode) return conferenceMessage("Reanexe o espelho original antes de finalizar.");
+        conferenceMessage("Guardando o espelho original…");
+        await attachHandoffWorkbook(original, draft);
+      }
+      const { shortages, overages, mirror } = reconcileConference(recs.map((row) => ({ ...row, receivingMode: draft.mode })));
+      const detail = `${recs.length} materiais conferidos · ${shortages.length} linhas de NF com falta · ${overages.length} com sobra · ${mirror.length} divergências no espelho.`;
+      if (!confirm(`Finalizar esta manobra?\n\n${detail}\n\nO recebido será somado ao físico. As faltas por NF ficarão disponíveis para revisão de estorno.`)) return;
       const afterCounts = recs.filter((row) => row.confirmed > 0 && row.day === day() && physicalCountDay(map.get(row.code)) === row.day)
         .map((row) => ({ code: row.code, at: map.get(row.code).ft ?? null }));
       if (afterCounts.length && !confirm(`${afterCounts.length} itens tiveram contagem física hoje. Confirme se chegaram depois da contagem e ainda não entraram no físico.`)) return;
@@ -2322,6 +2394,7 @@ async function conferenceFinish() {
         return;
       }
       payload = { key: crypto.randomUUID(), day: draft.date, event: conferenceEvent(draft), version: draft.cloudVersion, attentionReviewed, afterCounts,
+        returnWorkbook: true,
         ...(globalConferenceMode ? { globalId: globalSession.id } : {}) };
       setConferenceFinishPending(payload);
     }
@@ -2387,6 +2460,8 @@ function conferenceReport() {
   const partial = report.recs.filter((row) => row.confirmed > 0 && conferenceVariances(row, "").short).length;
   const excess = report.recs.filter((row) => conferenceVariances(row, "").over).length;
   const critical = getRows().filter((row) => row.critical).length;
+  const { shortages, overages, mirror, unlinkedNotes } = reconcileConference(report.recs, report.notes);
+  const canDownloadMirror = report.mode !== "invoice" && hasAccess("receipts.import");
   const basis = { system: "saldo sistêmico", physical: "saldo físico conferido",
     recent: "saldo mais recente disponível por material" }[state.settings.base];
   return `<section class="panel conference-report"><h2>${reports.length > 1 ? "Resultado da conferência" : "Resultado da última conferência"}</h2>${reports.length > 1 ? selector : ""}
@@ -2399,7 +2474,17 @@ function conferenceReport() {
     <span><strong>${excess}</strong> com sobra</span>
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <p>Base da lista crítica: ${basis}.</p>
-    <div class="actions">${report.mode !== "invoice" ? '<button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>' : ""}
+    <div class="conference-delivery">
+      <h3>Arquivos da manobra</h3>
+      <p>${shortages.length} linhas com falta por NF · ${overages.length} com sobra · ${mirror.length} divergências no espelho</p>
+      ${unlinkedNotes.length ? '<p class="attention-alert">Há NFs antigas sem vínculo com itens. Revise os documentos de origem.</p>' : ""}
+      <div class="actions">
+      ${canDownloadMirror ? '<button class="btn primary" id="conference-package" onclick="generateConferenceWorkbook(undefined, true)">Baixar pacote da manobra</button><button class="btn" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>' : ""}
+      <button class="btn ${canDownloadMirror ? "" : "primary"}" id="conference-reconciliation" onclick="downloadConferenceReconciliation()">Baixar relatório de faltas e estornos</button>
+      </div>
+      <p id="conference-reconciliation-status" role="status"></p>
+    </div>
+    <div class="actions">
     ${report.notes.length ? '<button class="btn" onclick="exportConferenceInvoices()">Baixar conferência por NF</button>' : ""}
     <button class="btn" onclick="openConferenceNS(${selected})">Revisar relatório NS</button>
     <button class="btn" onclick="openConferenceNS(${selected});emailCopy('body')">Copiar NS</button>
@@ -2408,15 +2493,68 @@ function conferenceReport() {
     <p id="conference-workbook-status" role="status"></p>
     <label id="conference-workbook-pick" class="stock-file-action native-upload" hidden>
       ${stockFileLabel("sheet", "Selecionar espelho original", "Excel · mantém as abas e o modelo")}
-      <input id="conference-workbook-file" aria-label="Selecionar espelho original" type="file" accept=".xlsx,.xlsm" onchange="generateConferenceWorkbook(this.files[0]);this.value=''">
+      <input id="conference-workbook-file" aria-label="Selecionar espelho original" type="file" accept=".xlsx,.xlsm" onchange="generateConferenceWorkbook(this.files[0], conferenceBundleRequested);this.value=''">
     </label></section>`;
 }
 function selectConferenceReport(index) {
   const report = savedConferences()[index];
   if (!report) return;
   conferenceReportRef = conferenceReportKey(report);
+  conferenceBundleRequested = false;
   document.querySelector(".conference-report").outerHTML = conferenceReport();
   document.querySelector(".conference-report select")?.focus();
+}
+function conferenceReconciliationName(report) {
+  return `Cyara_Faltas_e_Estornos_${report.date}_${report.event}.xlsx`;
+}
+async function conferenceReconciliationFile(report) {
+  const closed = report.recs[0].loaded;
+  const query = new URLSearchParams({ day: report.date, event: report.event, closed });
+  const response = await hsbFetch("/api/conference-report?" + query, { cache: "no-store", signal: AbortSignal.timeout(12000) });
+  const reportData = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(reportData.message || "Não foi possível verificar o fechamento. Tente novamente.");
+  if (reportData.day !== report.date || reportData.event !== report.event || reportData.closed !== closed)
+    throw Error("O servidor devolveu uma referência diferente da manobra escolhida.");
+  const { shortages, overages, mirror, unlinkedNotes } = reportData;
+  const noteSheet = (name, rows, quantityLabel) => ({
+    name, headers: ["Nota fiscal", "Código", "Descrição", "Unidade", "Declarado", "Recebido", quantityLabel,
+      "Origem", "Controle do PDF", "Emissão da NF", "Páginas", "Linhas do PDF", "Revisão"],
+    freezeCode: true, widths: [21,15,56,13,15,15,19,12,19,23,15,35,50],
+    rows: rows.map((row) => [row.note, row.code, row.name, row.unit, row.declared, row.received, row.quantity,
+      row.origin, row.control, row.issuedAt ? time(row.issuedAt) : null, row.pages.join(", "),
+      row.sourceLines.map(({ ordinal, page, quantity }) => `${ordinal ? "Linha " + ordinal + " · " : ""}Pág. ${page}: ${preciseQty.format(quantity)}`).join(" | "),
+      row.sourceLines.length > 1 ? "Código repetido no PDF. Identifique a linha fiscal no original." :
+        row.origin === "Manual" ? "Confira a referência e a unidade na NF original." : ""]),
+  });
+  return makeXlsx([
+    noteSheet("Estornos por NF", shortages, "Qtde. a estornar"),
+    { name: "Divergências do espelho", headers: ["Código", "Descrição", "Unidade", "Solicitado", "Recebido", "Faltou", "Sobrou", "NF vinculada"],
+      freezeCode: true, widths: [15,56,14,15,15,15,15,28],
+      rows: mirror.map((row) => [row.code, row.name, row.unit, row.requested, row.received, Math.max(0, row.difference),
+        Math.max(0, -row.difference), row.notes.join(", ") || "Sem NF vinculada"]) },
+    noteSheet("Sobras por NF", overages, "Qtde. excedente"),
+    { name: "Fechamento", headers: ["Campo", "Valor"], widths: [37,68], rows: [
+      ["Data da manobra", br(report.date)], ["Referência", report.event], ["Fechamento (horário de Brasília)", time(closed)],
+      ["Estornos por NF", shortages.length], ["Sobras por NF", overages.length], ["Divergências do espelho", mirror.length],
+      ["NFs sem item vinculado", unlinkedNotes.join(", ") || "Nenhuma"],
+      ["Escopo do estorno", "Somente faltas vinculadas a uma NF. Revise antes de lançar no sistema fiscal."],
+    ] },
+  ]);
+}
+async function downloadConferenceReconciliation() {
+  const report = chosenConference();
+  const button = $("conference-reconciliation"), status = $("conference-reconciliation-status");
+  if (!report || !button || button.disabled) return;
+  button.disabled = true;
+  status.textContent = "Consultando o fechamento gravado…";
+  try {
+    download(await conferenceReconciliationFile(report), conferenceReconciliationName(report));
+    status.textContent = "Relatório baixado. Revise a aba Estornos por NF antes de lançar.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 function exportConferenceInvoices() {
   const report = chosenConference();
@@ -2453,7 +2591,8 @@ function conferenceWorkbookMatches(source, date, rows) {
 }
 async function attachHandoffWorkbook(file, draft, verify = true) {
   if (verify) {
-    const source = await readManobra(file, conferenceEvent(draft), true);
+    const source = await readManobra(file, conferenceEvent(draft), true, true);
+    conferenceConfirmationColumn(source);
     const rows = new Map(draft.recs.filter((row) => !row.invoiceOnly).map((row) => [row.code, row]));
     if (!conferenceWorkbookMatches(source, draft.date, rows)) throw Error("Selecione o espelho original desta checklist. A data ou os itens são diferentes.");
   }
@@ -2551,23 +2690,30 @@ async function transferConference(event) {
     if (redraw && current === "conference") render();
   }
 }
-async function generateConferenceWorkbook(file) {
+let conferenceBundleRequested = false;
+async function generateConferenceWorkbook(file, bundle = false) {
   const report = chosenConference();
   const output = $("conference-workbook-status");
   const pick = $("conference-workbook-pick");
   const button = $("conference-workbook-generate");
-  if (!report || !output || button.disabled) return;
+  const packageButton = $("conference-package");
+  if (!report || !output || !button || button.disabled) return;
+  conferenceBundleRequested = bundle;
   button.disabled = true;
+  if (packageButton) packageButton.disabled = true;
+  let mirrorValidated = false;
   output.textContent = "Preparando a planilha preenchida…";
   try {
     const mirrorRows = report.recs.filter((row) => !row.invoiceOnly);
-    const workbook = mirrorRows.find((row) => row.workbook)?.workbook;
-    const local = retainedConferenceWorkbook;
-    if (!file && local?.date === report.date && local.event === report.event) file = local.file;
+    const workbooks = new Set(mirrorRows.map((row) => row.workbook).filter(Boolean));
+    if (workbooks.size > 1) throw Error("Esta conferência tem mais de um arquivo original associado. Confira o histórico antes de baixar.");
+    const [workbook] = workbooks;
     if (!file && workbook) {
       const response = await hsbFetch("/api/conference-workbooks/" + workbook);
       if (response.ok) file = new File([await response.blob()], report.file);
     }
+    const local = retainedConferenceWorkbook;
+    if (!file && local?.date === report.date && local.event === report.event) file = local.file;
     if (!file) {
       pick.hidden = false;
       output.textContent = "Selecione o espelho original desta conferência para preencher a planilha.";
@@ -2592,14 +2738,27 @@ async function generateConferenceWorkbook(file) {
       if (value == null || Number(value) !== row.confirmed)
         throw Error("A verificação do arquivo gerado falhou na célula " + address + ". A planilha não foi baixada.");
     }
-    download(filled.blob, filled.name);
+    mirrorValidated = true;
+    if (bundle) {
+      output.textContent = "Conferindo o relatório de faltas com o servidor…";
+      const reconciliation = await conferenceReconciliationFile(report);
+      const stored = async (blob) => {
+        const data = new Uint8Array(await blob.arrayBuffer());
+        return { data, crc: crc32(data), method: 0, raw: data.length };
+      };
+      const files = new Map([[filled.name, await stored(filled.blob)], [conferenceReconciliationName(report), await stored(reconciliation)]]);
+      download(zipStore(files, "application/zip"), `Cyara_Manobra_${report.date}_${report.event}.zip`);
+    } else {
+      download(filled.blob, filled.name);
+    }
     pick.hidden = true;
-    output.textContent = `Planilha gerada com ${mirrorRows.length} quantidades conferidas.${mirrorRows.length < report.recs.length ? " Itens exclusivos das notas estão na conferência por NF." : ""}`;
+    output.textContent = `${bundle ? "Pacote baixado. Espelho validado" : "Planilha gerada"} com ${mirrorRows.length} quantidades conferidas.${mirrorRows.length < report.recs.length ? " Itens exclusivos das notas estão na conferência por NF." : ""}`;
   } catch (error) {
-    pick.hidden = false;
+    pick.hidden = mirrorValidated;
     output.textContent = error.message || "Não foi possível gerar a planilha.";
   } finally {
     button.disabled = false;
+    if (packageButton) packageButton.disabled = false;
   }
 }
 function openConferenceCritical() {
@@ -2707,6 +2866,8 @@ function conferenceView() {
     ${invoicePdfPanel()}
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
+    ${conferenceDraft && !archiveNotice && !conferenceLocked() && conferenceNeedsWorkbook(conferenceDraft) ?
+      '<label class="stock-file-action native-upload">Reanexar espelho original<input id="conference-restore-original" type="file" accept=".xlsx,.xlsm" onchange="reattachConferenceOriginal(this)"></label>' : ""}
     ${conferenceFinishPending ? `<p>Envio em verificação · ${br(conferenceFinishPending.day)} · ${esc(conferenceFinishPending.event)}</p>
       <button type="button" class="btn primary" onclick="conferenceFinish()" ${conferenceSaving ? "disabled" : ""}>Verificar fechamento</button>` : ""}
     ${conferenceTransferPending ? `<p>Transferência em verificação · ${br(conferenceTransferPending.day)} · ${esc(conferenceTransferPending.event)}</p>
@@ -2725,7 +2886,6 @@ function conferenceView() {
       <small>${time(conferenceDraft.handoff.at)}</small>${conferenceDraft.handoff.note ? `<p>${esc(conferenceDraft.handoff.note)}</p>` : ""}</div>` : ""}
     ${conferenceDraft && !archiveNotice && !conferenceLocked() ? '<div class="actions"><button type="button" class="btn" onclick="persistConferenceDraft()">Salvar rascunho agora</button><button type="button" class="btn" onclick="detachConferenceDraft()">Guardar e abrir outra manobra</button></div>' : ""}
     ${adminConferencePrep && conferenceDraft?.recs.length && !archiveNotice ? `<div class="actions">
-      ${conferenceNeedsWorkbook(conferenceDraft) && !retainedConferenceWorkbook ? '<label>Reanexar espelho original<input id="global-original" type="file" accept=".xlsx,.xlsm"></label>' : ""}
       <button class="btn primary" type="button" onclick="activatePreparedGlobal()" ${conferenceSaving || invoicePdfBusy || invoicePdfPreview.length ? "disabled" : ""}>Ativar manobra global</button></div>` : ""}
     ${!adminConferencePrep && conferenceDraft?.recs.length && window.hsbBoot.account?.user?.id && !archiveNotice && !conferenceLocked() ? conferenceHandoffView(conferenceDraft) : ""}
     <p id="conference-handoff-status" role="status">${esc(conferenceTransferStatus)}</p>
@@ -2733,6 +2893,21 @@ function conferenceView() {
     ${conferenceDraft && !archiveNotice ? adminConferencePrep ? "<h2>Revisar itens da checklist</h2>" : "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
     <div id="conference-content">${conferenceRows()}</div></section>${adminConferencePrep ? "" : conferenceReport()}`;
 
+}
+async function reattachConferenceOriginal(input) {
+  const file = input.files[0], draft = conferenceDraft;
+  if (!draft || !file || conferenceLoading || conferenceLocked()) return;
+  conferenceLoading = true;
+  try {
+    await attachHandoffWorkbook(file, draft);
+    if (draft === conferenceDraft) render();
+    conferenceMessage("Espelho original guardado.");
+  } catch (error) {
+    conferenceMessage(error.message);
+  } finally {
+    conferenceLoading = false;
+    input.value = "";
+  }
 }
 let globalSession = null, globalLoaded = false, globalReading = null, globalWriting = false;
 let globalPending = null, globalSyncError = "";
@@ -2754,6 +2929,7 @@ function globalConferenceView() {
       <button type="button" class="btn" onclick="refreshGlobalConference(true)">Atualizar checklist</button></div>
     ${active ? `<p>${hasAccess("receipts.import") ? "Informe o recebido ou marque Faltou." : "Acompanhe o progresso da equipe."} ${canManageGlobal() ? "" : "O Admin finaliza a conferência."}</p>` : ""}
     <div class="actions">
+      ${active && adminConferencePrep && canManageGlobal() ? '<button type="button" class="btn" onclick="withdrawGlobalConference()">Recolher para corrigir</button>' : ""}
       ${globalPending ? '<button id="global-retry" type="button" class="btn primary" onclick="saveGlobalLine()">Reenviar confirmação</button>' : ""}
       ${conferenceFinishPending && canManageGlobal() ? '<button type="button" class="btn primary" onclick="conferenceFinish()">Verificar fechamento</button>' : ""}</div>
     <p id="conference-status" role="status" aria-live="polite">${esc(conferenceStatus)}</p>
@@ -2766,8 +2942,8 @@ function refreshGlobalConference(force = false) {
     document.hidden || globalWriting || globalPending || conferenceSaving || conferenceFinishPending ||
     document.activeElement?.matches("#conference-content input:not([type=search]), #conference-content select")))) return;
   if (globalReading) return globalReading;
-  const params = !force && globalSession ? "?" + new URLSearchParams({
-    id: globalSession.id, version: globalSession.version,
+  const params = globalSession ? "?" + new URLSearchParams({
+    id: globalSession.id, ...(!force && { version: globalSession.version }),
   }) : "";
   globalReading = (async () => {
     try {
@@ -2776,7 +2952,7 @@ function refreshGlobalConference(force = false) {
       globalSyncError = "";
       if ($("global-sync-error")) $("global-sync-error").textContent = "";
       if (response.status === 204) return;
-      const { active, draft } = await response.json();
+      const { active, draft, previousStatus } = await response.json();
       if (!force && document.activeElement?.matches("#conference-content input:not([type=search]), #conference-content select")) return;
       const previous = globalSession;
       const initial = !globalLoaded;
@@ -2789,7 +2965,7 @@ function refreshGlobalConference(force = false) {
         conferenceQuery = conferenceParams.has("code") ? "cod:" + conferenceParams.get("code") : "";
         conferenceInvoiceFilter = "";
         if (!active && previous) {
-          conferenceMessage("A manobra global foi encerrada.");
+          conferenceMessage(previousStatus === "withdrawn" ? "O Admin recolheu a manobra para corrigir os documentos." : "A manobra global foi encerrada.");
           await reloadOperationalState().catch(() => {});
         }
       }
@@ -2810,6 +2986,23 @@ function setGlobalPending(payload) {
     if (payload) sessionStorage.setItem(globalPendingKey, JSON.stringify(payload));
     else sessionStorage.removeItem(globalPendingKey);
   } catch {}
+}
+async function withdrawGlobalConference() {
+  const active = globalSession;
+  if (!active || !adminConferencePrep || !canManageGlobal() || conferenceLocked() || globalPending || globalWriting) return;
+  if (!confirm("Retirar a checklist da equipe e voltar para a preparação? O progresso fica salvo e o estoque permanece intacto.")) return;
+  conferenceSaving = true;
+  try {
+    const { day, event } = await sendOperationalChange("/api/admin/conference-global/withdraw", { id: active.id, version: active.version });
+    const draft = day + "|" + event;
+    if (window.parent !== window) window.parent.postMessage({ type: "cyara:global-withdrawn", draft }, location.origin);
+    else location.search = "?" + new URLSearchParams({ view: "conference", adminPrep: "1", draft });
+  } catch (error) {
+    await refreshGlobalConference(true);
+    conferenceMessage(error.message);
+  } finally {
+    conferenceSaving = false;
+  }
 }
 async function saveGlobalLine(code, note, before, confirmed) {
   if (!hasAccess("receipts.import") || conferenceSaving || conferenceFinishPending) return;
@@ -2853,12 +3046,14 @@ async function activatePreparedGlobal() {
   const draft = conferenceDraft;
   if (!adminConferencePrep || !canManageGlobal() || !draft?.recs.length || conferenceLocked() ||
     conferenceLoading || invoicePdfBusy || invoicePdfPreview.length || conferenceBlockReason(draft)) return;
+  const issue = conferenceDocumentIssue(draft.recs, draft.notes ?? []);
+  if (issue) return conferenceMessage(issue.message);
   if (!confirm(`Ativar para toda a equipe? ${draft.recs.length} materiais · ${draft.notes?.length || 0} notas fiscais.`)) return;
   conferenceSaving = true;
   try {
     if (conferenceNeedsWorkbook(draft)) {
       const original = retainedConferenceWorkbook?.date === draft.date && retainedConferenceWorkbook.event === conferenceEvent(draft)
-        ? retainedConferenceWorkbook.file : $("global-original")?.files[0];
+        ? retainedConferenceWorkbook.file : null;
       if (!original) throw Error("Selecione o espelho original antes de ativar.");
       await attachHandoffWorkbook(original, draft);
     }
@@ -3811,8 +4006,8 @@ async function confirmRestore(button) {
   }
 }
 const { crc32, zipStore, makeXlsx } = window.hsbExcel;
-function fillConferenceWorkbook(source, confirmed, filename) {
-  const { archive, target, sheet, book, rel, types, lines, cells } = source.parts;
+function conferenceConfirmationColumn(source) {
+  const { sheet, lines, cells } = source.parts;
   const heading = cells.get(8);
   const candidates = Object.keys(heading).filter((column) => norm(heading[column]).trim() === "confirmacao");
   if (candidates.length > 1 || (!candidates.length && String(heading.K ?? "").trim()))
@@ -3823,6 +4018,8 @@ function fillConferenceWorkbook(source, confirmed, filename) {
   for (const cell of nodes(sheet, "c")) {
     if (!replaced.has(cell.getAttribute("r"))) continue;
     const formula = first(cell, "f");
+    if (!candidates.length && (formula || first(cell, "v")?.textContent?.trim() || first(cell, "is")?.textContent?.trim()))
+      throw Error("A coluna K contém dados sem o cabeçalho Confirmação. Confira o modelo do espelho.");
     if (["array", "dataTable"].includes(formula?.getAttribute("t")))
       throw Error("A coluna de Confirmação contém uma fórmula que abrange outras células.");
     if (formula?.getAttribute("t") === "shared") shared.add(formula.getAttribute("si"));
@@ -3830,6 +4027,19 @@ function fillConferenceWorkbook(source, confirmed, filename) {
   if (shared.size && nodes(sheet, "f").some((formula) => formula.getAttribute("t") === "shared" &&
       shared.has(formula.getAttribute("si")) && !replaced.has(formula.parentElement.getAttribute("r"))))
     throw Error("A coluna de Confirmação compartilha fórmulas com outras linhas do espelho.");
+  const columnNumber = (letters) => [...letters].reduce((value, ch) => value * 26 + ch.charCodeAt(0) - 64, 0);
+  const target = columnNumber(column);
+  for (const cell of nodes(sheet, "mergeCell")) {
+    const range = cell.getAttribute("ref")?.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+    if (range && target >= columnNumber(range[1]) && target <= columnNumber(range[3]) &&
+        (range[2] <= 8 && range[4] >= 8 || [...lines.values()].some((line) => line >= Number(range[2]) && line <= Number(range[4]))))
+      throw Error("Há células mescladas na coluna de Confirmação. Confira o modelo do espelho.");
+  }
+  return { column, addHeading: !candidates.length };
+}
+function fillConferenceWorkbook(source, confirmed, filename) {
+  const { archive, target, sheet, book, rel, types, lines } = source.parts;
+  const { column, addHeading } = conferenceConfirmationColumn(source);
   const rows = new Map(nodes(sheet, "row").map((row) => [Number(row.getAttribute("r")), row]));
   const namespace = sheet.documentElement.namespaceURI;
   function cellAt(line) {
@@ -3847,7 +4057,7 @@ function fillConferenceWorkbook(source, confirmed, filename) {
     row.insertBefore(cell, next || [...row.children].find((element) => element.localName === "extLst") || null);
     return cell;
   }
-  if (!candidates.length) {
+  if (addHeading) {
     const header = cellAt(8);
     header.setAttribute("t", "inlineStr");
     const inline = sheet.createElementNS(namespace, "is");
@@ -3898,7 +4108,8 @@ function fillConferenceWorkbook(source, confirmed, filename) {
   const macro = /\.xlsm$/i.test(filename) || archive.has("xl/vbaProject.bin");
   return {
     column,
-    name: filename.replace(/\.(xlsx|xlsm)$/i, "") + "_PREENCHIDA." + (macro ? "xlsm" : "xlsx"),
+    name: (filename.split(/[/\\]/).at(-1).replace(/[\x00-\x1f]/g, "").replace(/\.(xlsx|xlsm)$/i, "") || "Espelho") +
+      "_PREENCHIDA." + (macro ? "xlsm" : "xlsx"),
     blob: zipStore(archive, macro ? "application/vnd.ms-excel.sheet.macroEnabled.12" :
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
   };

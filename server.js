@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { officialSloCatalog, validBackup, validCalendarDate } from "./validate.js";
 import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay, invoiceQuantity, invoiceReceived,
+  reconcileConference, receiptPdfIdentity, conferenceDocumentIssue,
   validReceivingMode, validConferenceNotes, validReceiptInvoices, attentionSourceKey, validAttentionSources,
   hasReceiptShortfall, stocktakeClosingDifference } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
@@ -347,6 +348,7 @@ app.get("/health", (_, res) =>
     receivingHandoffVersion: 1,
     hospitalDocumentsVersion: 2,
     globalConferenceVersion: 1,
+    conferenceReportVersion: 1,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
@@ -379,7 +381,7 @@ const auth = installAuth(app, db, {
       : undefined,
 });
 const adminConferenceTools = new Map([
-  ["GET", new Set(["state", "revision", "attention", "conference-drafts", "conference-global"])],
+  ["GET", new Set(["state", "revision", "attention", "conference-drafts", "conference-global", "conference-report"])],
   ["POST", new Set(["conference-drafts", "conference-workbooks", "transfer-note-pdf", "conference-finish", "conference-global/lines"])],
 ]);
 app.use((req, res, next) => {
@@ -1009,6 +1011,30 @@ function writeConferenceDraft(req, owner, day, event, version, body, updatedAt) 
 const finishRecord = db.prepare("SELECT fingerprint,result FROM conference_finishes WHERE owner=? AND key=?");
 const saveFinishRecord = db.prepare("INSERT INTO conference_finishes VALUES (?,?,?,?)");
 const savedConferenceDraft = db.prepare("SELECT version,body FROM conference_drafts WHERE owner=? AND day=? AND event=?");
+function duplicateConferenceDocument(receipts, recs) {
+  const digests = new Set(), identities = new Set();
+  for (const row of receipts) {
+    for (const line of row.invoiceLines ?? []) {
+      if (!line.pdf) continue;
+      digests.add(line.pdf.digest);
+      identities.add(receiptPdfIdentity(line));
+    }
+  }
+  return recs.flatMap((row) => row.invoiceLines ?? []).find((line) =>
+    line.pdf && (digests.has(line.pdf.digest) || identities.has(receiptPdfIdentity(line))));
+}
+app.get("/api/conference-report", (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.read")) return;
+  const { day, event, closed } = req.query;
+  if (!validCalendarDate(day) || typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) ||
+      typeof closed !== "string" || closed.length > 32 || !Number.isFinite(Date.parse(closed)))
+    return res.status(422).json({ message: "Confira a data, a manobra e a hora do fechamento." });
+  const rows = JSON.parse(one.get().body).receipts.filter((row) =>
+    row.conference && row.day === day && (row.event || "principal") === event && row.loaded === closed);
+  if (!rows.length) return res.status(404).json({ message: "O fechamento selecionado não está no histórico." });
+  const notes = rows.find((row) => row.conferenceNotes?.length)?.conferenceNotes ?? [];
+  res.json({ day, event, closed, ...reconcileConference(rows, notes) });
+});
 const globalProgress = db.prepare(`SELECT version, updated_at AS updatedAt, json_extract(body,'$.file') AS file,
   json_extract(body,'$.total') AS total, json_extract(body,'$.done') AS done,
   json_array_length(body,'$.notes') AS notes FROM conference_drafts WHERE owner=? AND day=? AND event=?`);
@@ -1021,7 +1047,11 @@ app.get("/api/conference-global", (req, res) => {
   if (!auth.requirePermission(req, res, "inventory.read")) return;
   const active = activeGlobal.get();
   const summary = globalSummary(active);
-  if (!summary || req.query.summary === "1") return res.json({ active: summary });
+  if (!summary || req.query.summary === "1") {
+    const prior = !summary && typeof req.query.id === "string" && stocktakePhotoId.test(req.query.id) ?
+      db.prepare("SELECT revision FROM conference_global WHERE id=? AND closed_at IS NOT NULL").get(req.query.id) : null;
+    return res.json({ active: summary, ...(prior && { previousStatus: prior.revision === null ? "withdrawn" : "closed" }) });
+  }
   if (summary.id === req.query.id && String(summary.version) === req.query.version) return res.status(204).end();
   const row = savedConferenceDraft.get(globalOwner, active.day, active.event);
   return res.json({ active: summary, draft: JSON.parse(row.body) });
@@ -1056,6 +1086,10 @@ app.post("/api/admin/conference-global", express.json({ limit: "4kb" }), (req, r
     if (assigned && assigned.owner !== owner) fail(409, "Esta manobra já está atribuída a outra conta.");
     const data = JSON.parse(draft.body);
     if (!data.recs.length) fail(422, "Inclua os materiais da manobra antes de ativar.");
+    const issue = conferenceDocumentIssue(data.recs, data.notes ?? []);
+    if (issue) fail(422, issue.message);
+    const duplicate = duplicateConferenceDocument(JSON.parse(one.get().body).receipts, data.recs);
+    if (duplicate) fail(409, `A NF ${duplicate.number} já consta em uma conferência fechada. Consulte o histórico.`);
     if (data.mode !== "invoice" && data.recs.some((row) => !row.invoiceOnly && !row.workbook))
       fail(422, "O espelho original ainda não foi guardado. Reabra o arquivo antes de ativar.");
     const addGrant = db.prepare("INSERT OR IGNORE INTO conference_workbook_grants VALUES (?,?,?,?,?)");
@@ -1073,6 +1107,35 @@ app.post("/api/admin/conference-global", express.json({ limit: "4kb" }), (req, r
     const summary = globalSummary(activeGlobal.get());
     db.exec("COMMIT");
     res.json({ active: summary });
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
+  }
+});
+app.post("/api/admin/conference-global/withdraw", express.json({ limit: "4kb" }), (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { id, version } = req.body ?? {};
+  if (typeof id !== "string" || !stocktakePhotoId.test(id) || !Number.isSafeInteger(version) || version < 1)
+    return res.status(422).json({ message: "Atualize a checklist antes de recolher a manobra." });
+  const owner = draftOwner(req);
+  const fail = (status, message) => { throw Object.assign(Error(message), { status }); };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    auth.assertAdmin(req);
+    const prior = db.prepare("SELECT * FROM conference_global WHERE id=?").get(id);
+    if (!prior || prior.prepared_by !== owner) fail(403, "A conta que publicou a manobra pode recolhê-la para correção.");
+    if (prior.closed_at) {
+      if (prior.revision !== null) fail(409, "Esta manobra já foi finalizada.");
+    } else {
+      const now = new Date().toISOString();
+      const changes = db.prepare("UPDATE conference_drafts SET owner=?,version=version+1,updated_at=? WHERE owner=? AND day=? AND event=? AND version=?")
+        .run(owner, now, globalOwner, prior.day, prior.event, version).changes;
+      if (!changes) fail(409, "A equipe alterou a checklist. Revise a versão atual antes de recolher.");
+      db.prepare("UPDATE conference_global SET closed_at=? WHERE id=?").run(now, id);
+    }
+    db.exec("COMMIT");
+    res.json({ day: prior.day, event: prior.event });
   } catch (error) {
     db.exec("ROLLBACK");
     if (!error.status) throw error;
@@ -1197,19 +1260,21 @@ function manualReceiptOverlap(audit, codes, day) {
     date === day && codes.has(row.code) && !reversals.has(id)).map(({ row }) => row.code))];
 }
 app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (req, res) => {
-  const { key, day, event, version, attentionReviewed = [], afterCounts = [], globalId } = req.body ?? {};
+  const { key, day, event, version, attentionReviewed = [], afterCounts = [], globalId, returnWorkbook } = req.body ?? {};
   const validRefs = (rows) => Array.isArray(rows) && rows.length <= 10000 && rows.every((row) =>
     typeof row?.code === "string" && /^\d{1,8}$/.test(row.code) &&
     (row.at === null || (typeof row.at === "string" && Number.isFinite(Date.parse(row.at)))));
   if (typeof key !== "string" || !stocktakePhotoId.test(key) || typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
       typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) || !Number.isSafeInteger(version) || version < 1 ||
       (globalId !== undefined && (typeof globalId !== "string" || !stocktakePhotoId.test(globalId))) ||
+      (returnWorkbook !== undefined && returnWorkbook !== true) ||
       !validRefs(attentionReviewed) || !validRefs(afterCounts))
     return res.status(422).json({ message: "Confira a referência e a versão da checklist." });
   if (globalId && !requireStocktakeAdmin(req, res)) return;
   if (req.originalUrl.startsWith("/api/admin/prep/") && !globalId) return res.sendStatus(403);
   const owner = globalId ? globalOwner : draftOwner(req);
-  const fingerprint = createHash("sha256").update(JSON.stringify([day, event, version, attentionReviewed, afterCounts, ...(globalId ? [globalId] : [])])).digest("hex");
+  const fingerprint = createHash("sha256").update(JSON.stringify([day, event, version, attentionReviewed, afterCounts,
+    ...(globalId ? [globalId] : []), ...(returnWorkbook ? [true] : [])])).digest("hex");
   const conflict = (message, codes) => Object.assign(Error(message), { status: 409, codes });
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -1236,6 +1301,15 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
     if (!draft || draft.version !== version) throw conflict("A checklist mudou. Retome a versão salva antes de finalizar.");
     const { file, recs, mode = "mirror", notes = [], handoff } = JSON.parse(draft.body);
     if (!recs.length || recs.some((row) => row.confirmed === null)) throw conflict("Inclua e confira todos os itens antes de finalizar.");
+    if ((returnWorkbook || globalId) && mode !== "invoice") {
+      const sources = new Set(recs.filter((row) => !row.invoiceOnly).map((row) => row.workbook));
+      if (sources.size !== 1 || sources.has(undefined))
+        throw conflict("Associe o espelho original a todos os itens da planilha antes de finalizar.");
+    }
+    const documentIssue = conferenceDocumentIssue(recs, notes);
+    if (documentIssue) throw conflict(documentIssue.message, documentIssue.codes);
+    const duplicate = duplicateConferenceDocument(stock.receipts, recs);
+    if (duplicate) throw conflict(`A NF ${duplicate.number} já consta em uma conferência fechada. Consulte o histórico antes de registrar outra entrada.`);
     const reviewed = new Map(attentionReviewed.map(({ code, at }) => [code, at]));
     const tracking = new Map((stock.attention ?? []).filter((item) => !item.done).map((item) => [item.code, item.at]));
     const freshAttention = recs.filter(({ code }) => tracking.has(code) && reviewed.get(code) !== tracking.get(code));

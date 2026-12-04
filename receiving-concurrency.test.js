@@ -138,28 +138,47 @@ test("50 sessões e manobras concorrentes com confirmação idempotente", { time
     assert.equal(prepared.status, 200, await prepared.clone().text());
     const activation = await request("/api/admin/conference-global", admin, { day, event: sharedEvent, version: 1 });
     assert.equal(activation.status, 200, await activation.clone().text());
-    const { id: globalId } = (await activation.json()).active;
+    let { id: globalId } = (await activation.json()).active;
+    const received = materials.map((_, index) => index === 0 ? 0 : index === 1 ? 0.5 : 1);
     const shared = await Promise.all(users.map(async (user, index) => {
       const startTime = performance.now();
       const response = await request("/api/conference-global/lines", user, { id: globalId, key: randomUUID(),
-        code: materials[index].code, note: invoice, before: null, confirmed: 1 });
+        code: materials[index].code, note: invoice, before: null, confirmed: received[index] });
       assert.equal(response.status, 200, await response.clone().text());
       return performance.now() - startTime;
     }));
-    const progress = await request("/api/conference-global", users[1]).then((response) => response.json());
+    let progress = await request("/api/conference-global", users[1]).then((response) => response.json());
     assert.equal(progress.active.done, 50);
     assert.equal((await state()).revision, final.revision);
+    const withdrawn = await request("/api/admin/conference-global/withdraw", admin, { id: globalId, version: progress.active.version });
+    assert.equal(withdrawn.status, 200, await withdrawn.clone().text());
+    assert.equal((await request(`/api/conference-global?id=${globalId}`, users[1]).then((response) => response.json())).previousStatus, "withdrawn");
+    const resume = await request("/api/admin/conference-global", admin, { day, event: sharedEvent, version: progress.active.version + 1 });
+    assert.equal(resume.status, 200, await resume.clone().text());
+    progress = await resume.json();
+    assert.notEqual(progress.active.id, globalId);
+    assert.equal(progress.active.done, 50);
+    globalId = progress.active.id;
     const closing = { day, event: sharedEvent, version: progress.active.version, globalId, key: randomUUID() };
     assert.equal((await request("/api/conference-finish", users[1], closing)).status, 403);
+    let closed;
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await request("/api/admin/prep/conference-finish", admin, closing);
       assert.equal(response.status, 200, await response.clone().text());
-      assert.equal((await response.json()).revision, final.revision + 1);
+      closed = await response.json();
+      assert.equal(closed.revision, final.revision + 1);
     }
+    const reportPath = "/api/conference-report?" + new URLSearchParams({ day, event: sharedEvent, closed: closed.updatedAt });
+    assert.equal((await request(reportPath, null)).status, 401);
+    const report = await request(reportPath, users[1]).then((response) => response.json());
+    assert.deepEqual(report.shortages.map(({ code, quantity }) => [code, quantity]).sort(),
+      [[materials[0].code, 1], [materials[1].code, 0.5]].sort());
+    assert.deepEqual(report.overages, []);
+    assert.deepEqual(report.mirror, []);
     const afterShared = await state();
     const afterByCode = new Map(afterShared.data.items.map((item) => [item.code, item]));
-    for (const item of materials) {
-      assert.equal(afterByCode.get(item.code).f, (item.f ?? 0) + 1, item.code);
+    for (const [index, item] of materials.entries()) {
+      assert.equal(afterByCode.get(item.code).f, received[index] > 0 ? (item.f ?? 0) + received[index] : item.f, item.code);
       assert.equal(afterByCode.get(item.code).s, item.s, item.code);
     }
     t.diagnostic(`P95 local de 50 confirmações na mesma manobra global: ${p95(shared)} ms.`);

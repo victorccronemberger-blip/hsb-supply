@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   hasReceiptShortfall, invoiceReceived, latestReceipts, planReceipts, receiptKey, stocktakeClosingDifference,
-  validAttentionSources, validConferenceNotes, validReceiptInvoices,
+  validAttentionSources, validConferenceNotes, validReceiptInvoices, reconcileConference, conferenceDocumentIssue,
 } from "./public/receipt-rules.js";
 
 const at = "2026-11-28T12:00:00.000Z";
@@ -48,6 +48,27 @@ test("acompanhamento considera a última conferência e faltas individuais por n
   };
   assert.deepEqual(latestReceipts([receipt(0), corrected, partialInvoice]).filter(hasReceiptShortfall), [partialInvoice]);
   assert.equal(hasReceiptShortfall(receipt(null)), false);
+});
+test("conciliação preserva estorno por NF, sobra e falta sem vínculo fiscal", () => {
+  const lines = [{ number: "000123", unit: "UN", expected: 0.3, confirmed: 0.1,
+    pdf: { control: "40", issuedAt: at, lines: [{ page: 1, quantity: 0.1 }, { page: 2, quantity: 0.2 }] } },
+  { number: "000124", unit: "unidade", expected: 0.1, confirmed: 0.3 }];
+  const mixed = { ...receipt(0.4), requested: 0.4, receivingMode: "mixed", invoiceLines: lines };
+  const mirror = { ...receipt(0), code: "42", requested: 6, receivingMode: "mixed" };
+  const discussed = reconcileConference([mixed, mirror], ["000123", "000124", "000125"]);
+  assert.equal(discussed.shortages.length, 1);
+  assert.equal(discussed.shortages[0].note, "000123");
+  assert.equal(discussed.shortages[0].quantity, 0.2);
+  assert.deepEqual(discussed.shortages[0].pages, [1, 2]);
+  assert.equal(discussed.overages[0].quantity, 0.2);
+  assert.deepEqual(discussed.mirror.map(({ code, difference }) => [code, difference]), [["42", 6]]);
+  assert.deepEqual(discussed.unlinkedNotes, ["000125"]);
+  assert.equal(conferenceDocumentIssue([mixed], ["000123", "000124"]), null);
+  assert.match(conferenceDocumentIssue([mixed], ["000123", "000125"]).message, /000125/);
+  const altered = { ...mixed, invoiceLines: [{ ...lines[0], expected: 2 }, lines[1]] };
+  assert.match(conferenceDocumentIssue([altered], ["000123", "000124"]).message, /diferente do PDF/);
+  const wrongUnit = { ...mixed, invoiceLines: [lines[0], { ...lines[1], unit: "CX" }] };
+  assert.match(conferenceDocumentIssue([wrongUnit], ["000123", "000124"]).message, /unidades diferentes/);
 });
 test("origem do acompanhamento é única e usa o saldo no fechamento do inventário", () => {
   const source = { kind: "receipt", day: "2026-11-26", event: "principal", loaded: at };

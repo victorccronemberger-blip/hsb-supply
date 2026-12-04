@@ -60,6 +60,7 @@ export async function readTransferNotePdf(bytes) {
       const codes = inTable.filter((cell) => cell.x >= 32 && cell.x <= 70 && /^\d{1,8}$/.test(cell.text)).sort((a, b) => b.y - a.y);
       const counts = inTable.filter((cell) => Math.abs((cell.x + cell.right) / 2 - 348.5) < 6 && amountPattern.test(cell.text));
       if (!codes.length || counts.length !== codes.length) fail("as linhas de material e a coluna Qtde não coincidem.");
+      const usedQuantities = new Set();
       for (const [index, code] of codes.entries()) {
         const matching = counts.filter((cell) => quantitiesMatch(cell.y, code.y));
         const unit = inTable.filter((cell) => cell.x >= 290 && cell.x < 321 && Math.abs(cell.y - code.y) < 3);
@@ -67,13 +68,14 @@ export async function readTransferNotePdf(bytes) {
         const description = inTable.filter((cell) => cell.x >= 73 && cell.x < 230 && cell.y <= code.y + 2 && cell.y > next + 2)
           .sort((a, b) => b.y - a.y || a.x - b.x).map((cell) => cell.text).join(" ");
         const quantity = amount(matching[0]?.text);
-        if (matching.length !== 1 || !invoiceQuantity(quantity) || unit.length !== 1 || !description)
+        if (matching.length !== 1 || usedQuantities.has(matching[0]) || !invoiceQuantity(quantity) || unit.length !== 1 || !description)
           fail(`quantidade, unidade ou descrição inválida no código ${code.text}.`);
+        usedQuantities.add(matching[0]);
         const row = entries.get(code.text) ?? { code: code.text, name: description, unit: unit[0].text, quantity: 0, lines: [] };
         if (keyText(row.unit) !== keyText(unit[0].text)) fail(`unidades diferentes no código repetido ${code.text}.`);
         row.quantity = Number((row.quantity + quantity).toFixed(6));
         if (!invoiceQuantity(row.quantity)) fail(`total inválido no código ${code.text}.`);
-        row.lines.push({ page: number, quantity });
+        row.lines.push({ page: number, ordinal: lineCount + 1, quantity });
         entries.set(code.text, row);
         lineCount++;
       }
