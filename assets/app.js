@@ -4964,24 +4964,24 @@ function emailBody() {
     line = (x) =>
       `${esc(x.code)} - ${esc(x.name)}${emailCounts && (hist.get(x.code) || 0) >= 2 ? " - " + hist.get(x.code) + " MANOBRAS NÃO ATENDIDAS (HISTÓRICO REGISTRADO)" : ""}`,
     section = (label, priority) =>
-      `<p style="margin:22px 0 5px;font-family:Arial,sans-serif;font-size:14px;font-weight:bold;font-style:italic;color:#111"><span style="background-color:#ffff00">${label}</span></p>${
+      `<p style="margin:22px 0 5px;font-family:Arial,sans-serif;font-size:14px;font-weight:bold;color:${priority === "urgent" ? "#68480f" : "#153650"};background-color:${priority === "urgent" ? "#f7edda" : "#eaf1f7"};padding:6px 8px">${label}</p>${
         sel
           .filter((x) => x.priority === priority)
           .map(
             (x) =>
-              `<p style="margin:0 0 3px;font-family:Arial,sans-serif;font-size:13px;color:#c00000;font-weight:bold">${line(x)}</p>`,
+              `<p style="margin:0 0 3px;font-family:Arial,sans-serif;font-size:13px;color:#21364a;font-weight:bold">${line(x)}</p>`,
           )
           .join("") ||
         '<p style="margin:0;font-family:Arial,sans-serif;font-size:13px;color:#444">Nenhum item selecionado.</p>'
       }`,
     cell =
-      "border:1px solid #777;padding:5px 7px;vertical-align:middle;font-family:Arial,sans-serif;font-size:12px;";
+      "border:1px solid #c1cdd8;padding:6px 8px;vertical-align:middle;font-family:Arial,sans-serif;font-size:12px;";
   const columns = emailColumns();
   const groups = emailSubstitutionGroups(rows, sel);
   const substitutions = groups.length ? `<h3 style="margin:22px 0 5px;font-size:14px;color:#193347">${emailSubstituteHeading}</h3>
     <p>${esc(emailSubstituteContext())}</p>${groups.map((group) => `<p style="margin:12px 0 4px"><strong>${esc(emailSubstituteTitle(group))}</strong></p>
     <ul style="margin:0 0 8px;padding-left:22px">${group.entries.map((entry) => `<li>${esc(substituteText(entry))}</li>`).join("")}</ul>`).join("")}` : "";
-  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #777"><thead><tr>${columns.map((h) => `<th style="${cell}position:static;background:#f5f5f5;color:#c00000;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${emailRowValues(r).map((value, index) => `<td style="${cell}${index === 1 ? "" : "text-align:center"}">${esc(value)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}" style="${cell}">Nenhum item não atendido.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}${substitutions}</div>`;
+  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #c1cdd8"><thead><tr>${columns.map((h) => `<th style="${cell}position:static;background:#eaf1f7;color:#153650;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${emailRowValues(r).map((value, index) => `<td style="${cell}${index === 1 ? "" : "text-align:center"}">${esc(value)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}" style="${cell}">Nenhum item não atendido.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}${substitutions}</div>`;
 }
 function emailPlain() {
   const rows = emailRows();
