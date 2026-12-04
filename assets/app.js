@@ -1385,11 +1385,11 @@ async function reviewMirrorAttention(rows) {
     return null;
   return items.map(({ code, at }) => ({ code, at }));
 }
-function attentionEntries(tab, code = "") {
+function attentionEntries(tab, code = "", entries = state.attention ?? [], relatedFor = itemSubstitutes) {
   const owner = window.hsbBoot.account?.user?.id;
-  return (state.attention ?? []).filter((entry) => (!code || entry.code === code) && entry.done === (tab === "done") &&
+  return entries.filter((entry) => (!code || entry.code === code) && entry.done === (tab === "done") &&
     (tab !== "mine" || (owner && entry.assignee?.id === owner)) &&
-    (tab !== "overdue" || (entry.due && entry.due < day())) && (tab !== "cd-risk" || itemSubstitutes(entry.code).official));
+    (tab !== "overdue" || (entry.due && entry.due < day())) && (tab !== "cd-risk" || relatedFor(entry.code).official));
 }
 function attentionView() {
   const list = state.attention ?? [];
@@ -1401,7 +1401,11 @@ function attentionView() {
   const editing = list.find((entry) => entry.code === attentionCode);
   return `<section class="panel attention-panel">
     <h1>Observatório</h1><p>Acompanhe os materiais em Atenção e consulte os saldos dos similares e substitutos.</p>
-    <a class="btn operation-context-link" target="_top" href="${materialLink('module/resupply', {})}">Abrir Resuprimentos</a>
+    <div class="actions">
+      ${visible.length ? '<button id="attention-export" type="button" class="btn primary" onclick="exportObservatory()">Baixar planilha</button>' : ""}
+      <a class="btn operation-context-link" target="_top" href="${materialLink('module/resupply', {})}">Abrir Resuprimentos</a>
+    </div>
+    <p id="attention-export-status" role="status" hidden></p>
     ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
       <button type="button" class="btn" onclick="navigate('attention')">Ver checklist completa</button></div>` : ""}
     ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
@@ -1421,7 +1425,6 @@ function attentionView() {
     <div class="actions" aria-label="Filtrar checklist">
       ${tabs.map(([tab, label]) => `<button class="btn ${tab === attentionTab ? "primary" : ""}" type="button" aria-pressed="${tab === attentionTab}" onclick="setAttentionTab('${tab}')">${label} · ${attentionEntries(tab).length}</button>`).join("")}
     </div>
-    ${visible.length ? '<div class="actions"><button type="button" class="btn" onclick="exportObservatory()">Exportar Observatório</button></div>' : ""}
     <ul class="attention-checklist">${visible
       .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || (b.updatedAt ?? b.at).localeCompare(a.updatedAt ?? a.at))
       .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
@@ -1435,15 +1438,48 @@ function attentionView() {
         `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
     </section>`;
 }
-function exportObservatory() {
-  const entries = attentionEntries(attentionTab, attentionContext);
-  const sheet = { name: "Observatório", headers: ["Código", "Descrição", "Sistêmico", "Físico", "Responsável", "Prazo", "Orientação", "Situação no CD"],
-    rows: entries.map((entry) => {
-      const item = map.get(entry.code);
-      return [entry.code, item?.name, item?.s, item?.f === 0 && item.fsource === null ? null : item?.f,
-        entry.assignee?.name, entry.due, entry.note, substituteRisk(itemSubstitutes(entry.code))];
-    }) };
-  writeXlsx([sheet, substituteSheet(entries.map((entry) => map.get(entry.code)).filter(Boolean), "Similares e substitutos")], "Cyara_Observatorio_" + day());
+let attentionExporting = false;
+async function exportObservatory() {
+  if (attentionExporting) return;
+  const tab = attentionTab;
+  const code = attentionContext;
+  const button = $("attention-export");
+  const status = $("attention-export-status");
+  attentionExporting = true;
+  button.disabled = true;
+  button.textContent = "Consultando saldos…";
+  status.hidden = true;
+  try {
+    const response = await hsbFetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw Error();
+    const snapshot = await response.json();
+    if (current !== "attention" || tab !== attentionTab || code !== attentionContext) return;
+    const byCode = new Map(snapshot.items.map((item) => [item.code, item]));
+    const relatedFor = indexStockSubstitutes(snapshot.items);
+    const entries = attentionEntries(tab, code, snapshot.attention ?? [], relatedFor);
+    if (!entries.length) {
+      status.textContent = "Este filtro ficou sem itens. Reabra o Observatório para atualizar a lista.";
+      status.hidden = false;
+      return;
+    }
+    const rows = entries.flatMap((entry) => {
+      const item = byCode.get(entry.code);
+      const principal = [entry.code, item?.name, item?.s, item?.f === 0 && item.fsource === null ? null : item?.f];
+      const { entries: related } = relatedFor(entry.code);
+      return related.length ? related.map(({ code: relatedCode, item: substitute, kind, system, physical }) =>
+        [...principal, relatedCode, substitute?.name || "Código sem cadastro", substituteKinds[kind], system, physical]) : [principal];
+    });
+    writeXlsx([{ name: "Observatório", headers: ["Código", "Descrição", "Saldo sistêmico", "Físico",
+      "Código relacionado", "Descrição relacionada", "Vínculo", "Saldo sistêmico relacionado", "Físico relacionado"],
+      freezeCode: true, widths: [15, 42, 18, 13, 18, 42, 29, 31, 22], rows }], "Cyara_Observatorio_" + day());
+  } catch {
+    status.textContent = "Não foi possível consultar os saldos. Tente baixar a planilha novamente.";
+    status.hidden = false;
+  } finally {
+    attentionExporting = false;
+    button.disabled = false;
+    button.textContent = "Baixar planilha";
+  }
 }
 function attentionAssigneeOptions(selected) {
   const team = attentionTeam ?? [];
