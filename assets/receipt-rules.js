@@ -43,13 +43,50 @@ export const validConferenceNotes = (notes) => Array.isArray(notes) && notes.len
 export const invoiceQuantity = (value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER && Number(value.toFixed(6)) === value;
 export const invoiceSum = (lines, field) => Number(lines.reduce((total, line) => total + line[field], 0).toFixed(6));
 export const invoiceReceived = (lines) => lines.some((line) => line.confirmed === null) ? null : invoiceSum(lines, "confirmed");
+const receivedDifference = (declared, received) => Number((declared - received).toFixed(6));
+export function reconcileConference(rows, notes = []) {
+  const shortages = [], overages = [], mirror = [];
+  const linkedNotes = new Set();
+  for (const row of rows) {
+    const lines = row.invoiceLines ?? [];
+    for (const line of lines) {
+      linkedNotes.add(line.number);
+      const declared = line.pdf ? invoiceSum(line.pdf.lines, "quantity") : line.expected;
+      if (!invoiceQuantity(declared) || !invoiceQuantity(line.confirmed)) continue;
+      const difference = receivedDifference(declared, line.confirmed);
+      if (!difference) continue;
+      (difference > 0 ? shortages : overages).push({
+        note: line.number, code: row.code, name: row.name, unit: line.unit ?? "",
+        declared, received: line.confirmed, quantity: Math.abs(difference),
+        control: line.pdf?.control ?? "", issuedAt: line.pdf?.issuedAt ?? null,
+        pages: [...new Set(line.pdf?.lines.map(({ page }) => page) ?? [])],
+        sourceLines: line.pdf?.lines ?? [],
+        origin: line.pdf ? "PDF" : "Manual",
+      });
+    }
+    if (row.receivingMode === "invoice" || row.invoiceOnly || !Number.isFinite(row.requested) || !Number.isFinite(row.confirmed)) continue;
+    const difference = receivedDifference(row.requested, row.confirmed);
+    if (difference) mirror.push({ code: row.code, name: row.name, unit: row.unit || "",
+      requested: row.requested, received: row.confirmed, difference, notes: lines.map(({ number }) => number) });
+  }
+  const byNote = (a, b) => a.note.localeCompare(b.note, "pt-BR", { numeric: true }) || a.code.localeCompare(b.code, "pt-BR", { numeric: true });
+  return { shortages: shortages.sort(byNote), overages: overages.sort(byNote), mirror,
+    unlinkedNotes: notes.filter((note) => !linkedNotes.has(note)) };
+}
+export const receiptPdfIdentity = (line) => line.pdf ?
+  [line.number, line.pdf.control, line.pdf.issuedAt].join("|") : "";
 function validInvoicePdf(source) {
   return source && typeof source.digest === "string" && /^[a-f0-9]{64}$/.test(source.digest) &&
     typeof source.control === "string" && /^\d{1,24}$/.test(source.control) &&
     typeof source.issuedAt === "string" && Number.isFinite(Date.parse(source.issuedAt)) &&
+    (source.itemCount === undefined || (Number.isInteger(source.itemCount) && source.itemCount > 0 && source.itemCount <= 10000)) &&
+    (source.lineCount === undefined || (Number.isInteger(source.lineCount) && source.lineCount > 0 && source.lineCount <= 10000)) &&
     Array.isArray(source.lines) && source.lines.length > 0 && source.lines.length <= 1000 &&
-    source.lines.every((line) => line && Number.isInteger(line.page) && line.page > 0 && line.page <= 100 && invoiceQuantity(line.quantity));
+    source.lines.every((line) => line && Number.isInteger(line.page) && line.page > 0 && line.page <= 100 &&
+      (line.ordinal === undefined || (Number.isInteger(line.ordinal) && line.ordinal > 0 && line.ordinal <= 10000)) && invoiceQuantity(line.quantity));
 }
+const invoiceUnitKey = (unit) => unit.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\.$/, "")
+  .replace(/^(und|unid|unidade|unidades)$/, "un");
 export function validReceiptInvoices(row, mode, notes) {
   const lines = row.invoiceLines === undefined ? [] : row.invoiceLines;
   if (!validReceivingMode(mode) || !Array.isArray(lines) || lines.length > 100 ||
@@ -58,12 +95,47 @@ export function validReceiptInvoices(row, mode, notes) {
   if (!lines.length) return true;
   if (lines.some((line) => !line || !validInvoice(line.number) || (notes && !notes.has(line.number)) ||
       !invoiceQuantity(line.expected) || (line.confirmed !== null && !invoiceQuantity(line.confirmed)) ||
+      (line.unit !== undefined && (typeof line.unit !== "string" || line.unit.length > 40)) ||
       (line.pdf !== undefined && !validInvoicePdf(line.pdf))) ||
       new Set(lines.map((line) => line.number)).size !== lines.length) return false;
   const expected = invoiceSum(lines, "expected");
   const received = invoiceReceived(lines);
   return invoiceQuantity(expected) && (received === null || invoiceQuantity(received)) && row.confirmed === received &&
     ((mode !== "invoice" && !row.invoiceOnly) || row.requested === expected);
+}
+export function conferenceDocumentIssue(rows, notes) {
+  const seen = new Set();
+  const documents = new Map(), references = new Map(), manual = new Set();
+  for (const row of rows) {
+    const units = new Set();
+    for (const line of row.invoiceLines ?? []) {
+      seen.add(line.number);
+      if (line.unit?.trim()) units.add(invoiceUnitKey(line.unit));
+      if (line.pdf && invoiceSum(line.pdf.lines, "quantity") !== line.expected)
+        return { message: `NF ${line.number}: o código ${row.code} está com quantidade diferente do PDF. Reimporte a nota ou confira o documento de origem.`, codes: [row.code] };
+      if (line.pdf) {
+        const { digest, itemCount, lineCount, lines } = line.pdf;
+        const document = documents.get(line.number) ?? { digest, itemCount, lineCount, items: 0, lines: 0 };
+        if (document.digest !== digest || document.itemCount !== itemCount || document.lineCount !== lineCount ||
+            (references.has(digest) && references.get(digest) !== line.number))
+          return { message: `Os arquivos vinculados à NF ${line.number} estão inconsistentes. Reimporte o documento.`, codes: [row.code] };
+        document.items++;
+        document.lines += lines.length;
+        documents.set(line.number, document);
+        references.set(digest, line.number);
+      } else {
+        manual.add(line.number);
+      }
+    }
+    if (units.size > 1) return { message: `O código ${row.code} aparece nas notas com unidades diferentes. Confira a unidade nos documentos antes de fechar.`, codes: [row.code] };
+  }
+  for (const [note, document] of documents) {
+    if (document.itemCount === undefined && document.lineCount === undefined) continue;
+    if (document.items !== document.itemCount || document.lines !== document.lineCount || manual.has(note))
+      return { message: `A checklist da NF ${note} está diferente do PDF completo. Remova e reimporte a nota.` };
+  }
+  const unlinked = notes.filter((note) => !seen.has(note));
+  return unlinked.length ? { message: `Inclua os itens ou retire as NFs sem vínculo: ${unlinked.slice(0, 5).join(", ")}.` } : null;
 }
 export const receiptKey = (r) =>
   JSON.stringify([
