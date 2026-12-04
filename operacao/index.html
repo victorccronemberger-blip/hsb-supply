@@ -864,6 +864,15 @@
       .attention-panel details summary { min-height: 44px; line-height: 44px; cursor: pointer; }
       .stock-exception { display: grid; gap: 4px; margin-top: 7px; justify-items: start; }
       .stock-exception small { color: #4c6174; line-height: 1.35; }
+      .substitute-risk, .substitute-info { display: block; margin: 6px 0; font-weight: 650; line-height: 1.4; }
+      .substitute-risk { color: #664818; }
+      .substitute-info { color: #3c566b; }
+      .substitutes { margin: 6px 0; max-width: 100%; }
+      .substitutes summary { min-height: 44px; line-height: 1.35; padding: 12px 0; font-weight: 650; cursor: pointer; }
+      .substitutes ul { margin: 4px 0 8px; padding: 0; display: grid; gap: 8px; list-style: none; }
+      .substitutes li { padding: 8px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+      .substitutes li small { display: block; margin: 2px 0; color: #3c566b; }
+      .substitutes .substitute-positive { color: #664818; font-weight: 700; }
       .attention-checklist .attention-check {
         display: flex;
         align-items: center;
@@ -962,10 +971,10 @@
       }
     </style>
     <meta name="theme-color" content="#102d42" />
-    <link rel="manifest" href="/assets/app.webmanifest?v=5232b022c0df4f80" />
-    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=5232b022c0df4f80" />
-    <link rel="stylesheet" href="/assets/mobile.css?v=5232b022c0df4f80" />
-  <script src="/assets/api.js?v=5232b022c0df4f80"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=5232b022c0df4f80"></head>
+    <link rel="manifest" href="/assets/app.webmanifest?v=f3e2d3306e06cf15" />
+    <link rel="apple-touch-icon" href="/assets/icon-192.png?v=f3e2d3306e06cf15" />
+    <link rel="stylesheet" href="/assets/mobile.css?v=f3e2d3306e06cf15" />
+  <script src="/assets/api.js?v=f3e2d3306e06cf15"></script><link rel="stylesheet" href="/assets/mini-integration.css?v=f3e2d3306e06cf15"></head>
   <body>
     <aside class="app-sidebar" id="menu">
       <button id="close-menu" class="menu-close" aria-label="Fechar menu">
@@ -990,7 +999,7 @@
       ><button class="nav" data-view="stocktake">
         ✓ <em>Inventário físico</em></button
       ><button class="nav" data-view="attention">
-        ◇ <em>Atenção</em></button
+        ◇ <em>Observatório</em></button
       ><button class="nav" data-view="batch">
         ＋ <em>Lançamento em lote</em></button
       ><button class="nav" data-view="receipts">⇥ <em>Recebimentos</em></button
@@ -1059,6 +1068,6 @@
       type="file"
       accept=".json,application/json"
     />
-    <script src="/assets/zxing-browser.min.js?v=5232b022c0df4f80" defer></script><script src="/assets/camera.js?v=5232b022c0df4f80" defer></script><script src="/assets/bootstrap.js?v=5232b022c0df4f80" defer></script>
+    <script src="/assets/zxing-browser.min.js?v=f3e2d3306e06cf15" defer></script><script src="/assets/camera.js?v=f3e2d3306e06cf15" defer></script><script src="/assets/bootstrap.js?v=f3e2d3306e06cf15" defer></script>
   </body>
 </html>
