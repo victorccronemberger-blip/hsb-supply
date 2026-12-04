@@ -588,6 +588,7 @@ function navigate(v, context = {}) {
   current = v;
   if (v === "attention") {
     attentionContext = map.has(context.code) ? context.code : "";
+    attentionSearch = "";
     attentionCode = "";
     attentionEvidence = parseAttentionEvidence(context.evidence);
     attentionTab = ["mine", "overdue", "cd-risk"].includes(context.attention) ? context.attention :
@@ -1103,6 +1104,8 @@ let conferenceStatus = "", conferenceLoading = false,
   conferenceStatusFilter = "todos",
   conferenceQuery = "";
 let conferenceMode = "mirror", conferenceInvoiceFilter = "";
+const conferencePageSize = 40;
+let conferenceVisibleLimit = conferencePageSize;
 const conferenceParams = new URLSearchParams(location.search);
 const globalConferenceMode = conferenceParams.get("global") === "1";
 const adminConferencePrep = conferenceParams.get("adminPrep") === "1";
@@ -1298,7 +1301,7 @@ function suggestConferenceEvent() {
   $("receipt-event").value = receiptEvent;
   conferenceMessage(`Identificador sugerido: ${receiptEvent}. Selecione o próximo espelho.`);
 }
-let attentionTab = "pending", attentionCode = "", attentionContext = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
+let attentionTab = "pending", attentionCode = "", attentionContext = "", attentionSearch = "", mirrorAttention = null, mirrorAttentionUnavailable = false;
 let attentionEvidence = [], attentionTeam = null;
 function materialLink(path, params) {
   const base = location.hostname === "api.cyara.com.br" ? "https://cyara.com.br" : "";
@@ -1391,11 +1394,19 @@ function attentionEntries(tab, code = "", entries = state.attention ?? [], relat
     (tab !== "mine" || (owner && entry.assignee?.id === owner)) &&
     (tab !== "overdue" || (entry.due && entry.due < day())) && (tab !== "cd-risk" || relatedFor(entry.code).official));
 }
+function findAttentionEntries(entries, query, byCode = map, relatedFor = itemSubstitutes) {
+  const term = norm(query.trim());
+  if (!term) return entries;
+  return entries.filter(({ code }) => {
+    if (norm(`${code} ${byCode.get(code)?.name ?? ""}`).includes(term)) return true;
+    return relatedFor(code).entries.some((entry) => norm(`${entry.code} ${entry.item?.name ?? ""}`).includes(term));
+  });
+}
 function attentionView() {
   const list = state.attention ?? [];
   const done = attentionTab === "done";
   const writable = hasAccess("inventory.write");
-  const visible = attentionEntries(attentionTab, attentionContext);
+  const visible = findAttentionEntries(attentionEntries(attentionTab, attentionContext), attentionSearch);
   const tabs = [["pending", "Pendentes"], ...(window.hsbBoot.account?.user?.id ? [["mine", "Minhas"]] : []),
     ["overdue", "Atrasadas"], ["cd-risk", "Risco no CD"], ["done", "Concluídos"]];
   const editing = list.find((entry) => entry.code === attentionCode);
@@ -1425,6 +1436,12 @@ function attentionView() {
     <div class="actions" aria-label="Filtrar checklist">
       ${tabs.map(([tab, label]) => `<button class="btn ${tab === attentionTab ? "primary" : ""}" type="button" aria-pressed="${tab === attentionTab}" onclick="setAttentionTab('${tab}')">${label} · ${attentionEntries(tab).length}</button>`).join("")}
     </div>
+    <form class="attention-list-search" onsubmit="event.preventDefault();setAttentionSearch(this.elements.query.value)">
+      <label>Buscar na lista<input name="query" type="search" maxlength="120" value="${esc(attentionSearch)}" placeholder="Código, descrição ou substituto"></label>
+      <button type="submit" class="btn">Filtrar lista</button>
+      ${attentionSearch ? '<button type="button" class="btn" onclick="setAttentionSearch(\'\')">Limpar busca</button>' : ""}
+    </form>
+    ${attentionSearch ? `<p role="status">${visible.length} ${visible.length === 1 ? "material encontrado" : "materiais encontrados"}</p>` : ""}
     <ul class="attention-checklist">${visible
       .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || (b.updatedAt ?? b.at).localeCompare(a.updatedAt ?? a.at))
       .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
@@ -1435,7 +1452,7 @@ function attentionView() {
         <a class="btn operation-context-link" target="_top" href="${materialLink('item/' + entry.code, {})}">Ver material</a></div>
         ${writable ? `<label class="attention-check"><input type="checkbox" ${entry.done ? "checked" : ""} onchange="toggleAttention(this,'${esc(entry.code)}')">Concluído</label>
         <button type="button" class="btn" onclick="selectAttentionMaterial('${esc(entry.code)}')">Editar orientação</button>` : ""}</li>`).join("") ||
-        `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
+        `<li>${attentionSearch ? "Nenhum material corresponde à busca neste filtro." : done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
     </section>`;
 }
 let attentionExporting = false;
@@ -1443,6 +1460,7 @@ async function exportObservatory() {
   if (attentionExporting) return;
   const tab = attentionTab;
   const code = attentionContext;
+  const query = attentionSearch;
   const button = $("attention-export");
   const status = $("attention-export-status");
   attentionExporting = true;
@@ -1453,10 +1471,10 @@ async function exportObservatory() {
     const response = await hsbFetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(12000) });
     if (!response.ok) throw Error();
     const snapshot = await response.json();
-    if (current !== "attention" || tab !== attentionTab || code !== attentionContext) return;
+    if (current !== "attention" || tab !== attentionTab || code !== attentionContext || query !== attentionSearch) return;
     const byCode = new Map(snapshot.items.map((item) => [item.code, item]));
     const relatedFor = indexStockSubstitutes(snapshot.items);
-    const entries = attentionEntries(tab, code, snapshot.attention ?? [], relatedFor);
+    const entries = findAttentionEntries(attentionEntries(tab, code, snapshot.attention ?? [], relatedFor), query, byCode, relatedFor);
     if (!entries.length) {
       status.textContent = "Este filtro ficou sem itens. Reabra o Observatório para atualizar a lista.";
       status.hidden = false;
@@ -1517,6 +1535,13 @@ function setAttentionTab(tab) {
   attentionTab = tab;
   render();
   restoreAttentionForm(input);
+}
+function setAttentionSearch(query) {
+  const input = attentionFormDraft();
+  attentionSearch = query.trim();
+  render();
+  restoreAttentionForm(input);
+  document.querySelector(".attention-list-search input")?.focus({ preventScroll: true });
 }
 function searchAttentionMaterial() {
   const term = norm($("attention-query").value.trim());
@@ -1615,12 +1640,18 @@ function conferenceCategory(r) {
   return "outros";
 }
 function conferenceNextPending() {
-  const pending = visibleConferenceRows().find((row) => conferenceVisibleQuantity(row) === null);
-  if (!pending) {
+  const rows = visibleConferenceRows();
+  const next = rows.findIndex((row) => conferenceVisibleQuantity(row) === null);
+  if (next < 0) {
     $("conference-next-message").textContent = "Nenhum pendente nesta seleção. Altere os filtros para ver outros itens.";
     return;
   }
+  if (next >= conferenceVisibleLimit) {
+    conferenceVisibleLimit = (Math.floor(next / conferencePageSize) + 1) * conferencePageSize;
+    conferenceRefresh();
+  }
   $("conference-next-message").textContent = "";
+  const pending = rows[next];
   const line = document.querySelector(`[data-conference-code="${CSS.escape(pending.code)}"]`);
   const input = [...(line?.querySelectorAll("[data-invoice-received]") ?? [])].find((field) => !field.value) ??
     line?.querySelector('input[type=number]');
@@ -1633,7 +1664,19 @@ function conferenceVisibleQuantity(row) {
 }
 function conferenceStatusLabel(row) {
   const quantity = conferenceVisibleQuantity(row);
-  return quantity === null ? "Pendente" : quantity === 0 ? "Faltou" : "Recebido";
+  if (quantity === null) return "Pendente";
+  if (quantity === 0) return "Faltou";
+  const { short, over } = conferenceVariances(row);
+  return short && over ? "Falta e sobra por NF" : short ? "Recebimento parcial" : over ? "Sobra" : "Recebido";
+}
+function conferenceVariances(row, filter = conferenceInvoiceFilter) {
+  const invoice = row.invoiceLines?.find((line) => line.number === filter);
+  const lines = invoice ? [invoice] : row.invoiceLines?.length && filter !== "mirror" ? row.invoiceLines :
+    [{ expected: row.requested, confirmed: row.confirmed }];
+  return {
+    short: lines.some((line) => number(line.expected) && number(line.confirmed) && line.confirmed < line.expected),
+    over: lines.some((line) => number(line.expected) && number(line.confirmed) && line.confirmed > line.expected),
+  };
 }
 function conferenceSourceLabel(row) {
   if (conferenceDraft.mode === "invoice" || row.invoiceOnly) return "Só na nota fiscal";
@@ -1649,6 +1692,10 @@ function matchesConferenceDocument(row) {
 }
 function matchesConferenceStatus(row) {
   const qty = conferenceVisibleQuantity(row);
+  if (conferenceStatusFilter === "divergencias") {
+    const { short, over } = conferenceVariances(row);
+    return short || over;
+  }
   return conferenceStatusFilter === "todos" ||
     (conferenceStatusFilter === "pendentes" && qty === null) ||
     (conferenceStatusFilter === "faltas" && qty === 0) ||
@@ -1668,7 +1715,19 @@ function visibleConferenceRows() {
   );
 }
 function conferenceSummary(done, readOnly) {
-  return `<div class="conference-summary"><strong>${done} de ${conferenceDraft.recs.length} conferidos</strong><span>${conferenceDraft.recs.length - done} pendentes · ${conferenceDraft.recs.filter((r) => r.confirmed === 0).length} faltaram</span><progress aria-label="Progresso da conferência" max="${conferenceDraft.recs.length}" value="${done}"></progress>${readOnly ? "<strong>Somente consulta</strong>" : done < conferenceDraft.recs.length ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div>`;
+  const total = conferenceDraft.recs.length;
+  const divergent = conferenceDraft.recs.filter((row) => {
+    const { short, over } = conferenceVariances(row, "");
+    return short || over;
+  }).length;
+  return `<div class="conference-summary"><strong>${done} de ${total} conferidos</strong><span>${total - done} pendentes · ${divergent} com divergência</span><progress aria-label="Progresso da conferência" max="${total}" value="${done}"></progress>${readOnly ? "<strong>Somente consulta</strong>" : done < total ? '<button type="button" class="btn" onclick="conferenceNextPending()">Ir ao próximo pendente</button><span id="conference-next-message" role="status"></span>' : globalConferenceMode && !canManageGlobal() ? "<strong>Pronta para fechamento pelo Admin.</strong>" : adminConferencePrep && !globalConferenceMode ? "<strong>Checklist pronta para revisão.</strong>" : "<strong>Tudo conferido. Você já pode finalizar.</strong>"}</div>`;
+}
+function showMoreConferenceRows() {
+  conferenceVisibleLimit += conferencePageSize;
+  conferenceRefresh();
+  const rows = $("conference-content").querySelectorAll(".conference-row");
+  rows[conferenceVisibleLimit - conferencePageSize]?.scrollIntoView({ block: "center" });
+  $("conference-more")?.focus({ preventScroll: true });
 }
 function conferenceBlockReason(draft) {
   if (!draft) return "";
@@ -1689,12 +1748,13 @@ function conferenceRows() {
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
   const tracked = attentionMatches(conferenceDraft.recs);
   const index = attentionIndex();
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)} · ${receivingModes[conferenceDraft.mode || "mirror"]}</p>${conferenceInvoicePanel(readOnly || globalConferenceMode)}${attentionBanner(tracked, true)}${conferenceDraft.recs.length ? conferenceSummary(done, readOnly) : ""}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)} · ${receivingModes[conferenceDraft.mode || "mirror"]}</p>${conferenceInvoicePanel(readOnly || globalConferenceMode)}${attentionBanner(tracked, true)}${conferenceDraft.recs.length ? conferenceSummary(done, readOnly) : ""}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceVisibleLimit=conferencePageSize;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceVisibleLimit=conferencePageSize;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
+<option value="divergencias" ${conferenceStatusFilter === "divergencias" ? "selected" : ""}>Divergências</option>
 <option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
-</select></label><label>Buscar<input type="search" aria-label="Buscar na checklist" placeholder="Código, descrição ou NF" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly || (globalConferenceMode && !canManageGlobal()) || (adminConferencePrep && !globalConferenceMode) ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" aria-label="Buscar na checklist" placeholder="Código, descrição ou NF" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceVisibleLimit=conferencePageSize;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.slice(0, conferenceVisibleLimit).map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div>${rows.length > conferencePageSize ? `<div class="conference-page"><span>${Math.min(rows.length, conferenceVisibleLimit)} de ${rows.length} itens exibidos</span>${rows.length > conferenceVisibleLimit ? '<button type="button" class="btn" id="conference-more" onclick="showMoreConferenceRows()">Mostrar mais itens</button>' : ""}</div>` : ""}<div class="conference-end">${readOnly || (globalConferenceMode && !canManageGlobal()) || (adminConferencePrep && !globalConferenceMode) ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceInvoiceOptions(notes, selected = "") {
   return notes.map((note) => `<option value="${esc(note)}" ${note === selected ? "selected" : ""}>NF ${esc(note)}</option>`).join("");
@@ -1702,7 +1762,7 @@ function conferenceInvoiceOptions(notes, selected = "") {
 function conferenceInvoiceFilterControl() {
   const notes = conferenceDraft.notes ?? [];
   if (!notes.length) return "";
-  return `<label>Documento<select aria-label="Conferir por documento" onchange="conferenceInvoiceFilter=this.value;conferenceRefresh()">
+  return `<label>Documento<select aria-label="Conferir por documento" onchange="conferenceInvoiceFilter=this.value;conferenceVisibleLimit=conferencePageSize;conferenceRefresh()">
     <option value="">Todos os itens</option>${conferenceDraft.mode === "mixed" ?
       [["mirror", "Espelho completo"], ["unlinked", "Espelho sem NF vinculada"], ["invoice-only", "Só nas notas"]].map(([value, label]) =>
         `<option value="${value}" ${conferenceInvoiceFilter === value ? "selected" : ""}>${label}</option>`).join("") : ""}
@@ -2125,12 +2185,7 @@ function conferenceUpdateProgress(code) {
   const row = current.querySelector(`[data-conference-code="${CSS.escape(code)}"]`);
   const item = conferenceDraft.recs.find((entry) => entry.code === code);
   if (!row || !item) return;
-  if (!matchesConferenceStatus(item)) {
-    row.remove();
-    if (!current.querySelector(".conference-row"))
-      current.querySelector(".conference-list").textContent = "Nenhum item neste filtro.";
-    return;
-  }
+  if (!matchesConferenceStatus(item)) return conferenceRefresh();
   row.querySelector(".conference-item-status").textContent = conferenceStatusLabel(item);
   if (item.invoiceLines?.length) {
     row.querySelector("[data-invoice-total]").textContent = conferenceInvoiceTotal(item);
@@ -2178,6 +2233,7 @@ async function conferenceLoad(input) {
     }
     if (current !== "conference") return;
     conferenceDraft = data;
+    conferenceVisibleLimit = conferencePageSize;
     conferenceInvoiceFilter = "";
     conferenceStore();
     conferenceFilter = "todos";
@@ -2328,8 +2384,8 @@ function conferenceReport() {
   if (!report) return `<section class="panel conference-report"><h2>Resultado da conferência</h2>${selector}<p>A manobra solicitada está indisponível. Escolha no histórico.</p></section>`;
   const total = report.recs.length;
   const missing = report.recs.filter((row) => row.confirmed === 0).length;
-  const partial = report.recs.filter((row) =>
-    row.confirmed > 0 && number(row.requested) && row.confirmed < row.requested).length;
+  const partial = report.recs.filter((row) => row.confirmed > 0 && conferenceVariances(row, "").short).length;
+  const excess = report.recs.filter((row) => conferenceVariances(row, "").over).length;
   const critical = getRows().filter((row) => row.critical).length;
   const basis = { system: "saldo sistêmico", physical: "saldo físico conferido",
     recent: "saldo mais recente disponível por material" }[state.settings.base];
@@ -2340,6 +2396,7 @@ function conferenceReport() {
     <div class="conference-summary"><span><strong>${total}</strong> itens conferidos</span>
     <span><strong>${total - missing - partial}</strong> recebidos sem falta registrada</span>
     <span><strong>${partial}</strong> parciais</span><span><strong>${missing}</strong> faltaram</span>
+    <span><strong>${excess}</strong> com sobra</span>
     <span><strong>${critical}</strong> críticos no estoque atual</span></div>
     <p>Base da lista crítica: ${basis}.</p>
     <div class="actions">${report.mode !== "invoice" ? '<button class="btn primary" id="conference-workbook-generate" onclick="generateConferenceWorkbook()">Gerar planilha preenchida</button>' : ""}
@@ -2726,6 +2783,7 @@ function refreshGlobalConference(force = false) {
       globalSession = active;
       conferenceDraft = active ? { ...draft, cloudVersion: active.version } : null;
       if (active?.id !== previous?.id) {
+        conferenceVisibleLimit = conferencePageSize;
         conferenceFilter = conferenceStatusFilter = "todos";
         conferenceQuery = conferenceParams.has("code") ? "cod:" + conferenceParams.get("code") : "";
         conferenceInvoiceFilter = "";
