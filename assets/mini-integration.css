@@ -35,3 +35,26 @@
 .conference-report .actions {
   flex-wrap: wrap;
 }
+.global-conference, .global-prepare { min-width: 0; }
+.global-conference-head { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.global-conference-head .btn, .global-prepare .btn { min-height: 44px; }
+.global-conference-head p { margin: 0; }
+.global-conference :is(#conference-status, #global-sync-error):empty { display: none; }
+:is(.global-conference, .global-prepare) .conference-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  background: #fff;
+}
+:is(.global-conference, .global-prepare) .conference-inputs { display: grid; align-items: start; min-width: 0; }
+:is(.global-conference, .global-prepare) .invoice-line { min-width: 0; padding: 12px; background: #f4f7fa; border-radius: 10px; }
+:is(.global-conference, .global-prepare) .invoice-inline > label { flex-basis: 105px; }
+:is(.global-conference, .global-prepare) .conference-filter > label:has(input[type=search]) { grid-column: 1 / -1; }
+:is(.global-conference, .global-prepare) .conference-filter > label:has(input[type=search]) { grid-row: 1; }
+:is(.global-conference, .global-prepare) .conference-filter select { min-height: 44px; }
+.global-conference .conference-inputs input[readonly] { background: #edf2f7; }
+.global-conference .global-editor { overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  :is(.global-conference, .global-prepare) .conference-row { grid-template-columns: minmax(0, 1fr); }
+  :is(.global-conference, .global-prepare) .conference-filter { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  :is(.global-conference, .global-prepare) .conference-summary { gap: 8px; }
+  .global-prepare .conference-sources { grid-template-columns: minmax(0, 1fr); }
+}

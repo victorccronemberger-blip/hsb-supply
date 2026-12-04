@@ -568,7 +568,8 @@ function renderTable() {
 }
 function navigate(v, context = {}) {
   if (
-    (["import", "conference"].includes(v) && !hasAccess("receipts.import")) ||
+    (v === "conference" && globalConferenceMode ? !hasAccess("inventory.read") :
+      ["import", "conference"].includes(v) && !hasAccess("receipts.import")) ||
     (v === "batch" && !hasAccess("inventory.write"))
   ) {
     toast("Sua conta não tem permissão para este módulo.");
@@ -610,6 +611,11 @@ function navigate(v, context = {}) {
   if (v === "stocktake") void loadStocktake(context.session, context.code);
   if (v === "reports" && context.relations === "1") $("pdf-related-file")?.closest("label")?.scrollIntoView();
   if (v === "conference") {
+    if (globalConferenceMode) {
+      void refreshGlobalConference(true);
+      void refreshMirrorAttention();
+      return;
+    }
     void loadConferenceDrafts().then(() => {
       const draft = context.draft;
       if (current === "conference" && draft && conferenceDrafts.some((row) => row.day + "|" + row.event === draft && !draftWasRegistered(row.day, row.event)) &&
@@ -1097,14 +1103,19 @@ let conferenceStatus = "", conferenceLoading = false,
   conferenceStatusFilter = "todos",
   conferenceQuery = "";
 let conferenceMode = "mirror", conferenceInvoiceFilter = "";
+const conferenceParams = new URLSearchParams(location.search);
+const globalConferenceMode = conferenceParams.get("global") === "1";
+const adminConferencePrep = conferenceParams.get("adminPrep") === "1";
+if (adminConferencePrep) conferenceMode = "mixed";
 const conferenceKey =
-  "cyara:conference:v2:" + String(window.hsbBoot.account?.user?.id || "bootstrap");
+  "cyara:conference:v2:" + String(window.hsbBoot.account?.user?.id || "bootstrap") +
+  (globalConferenceMode ? ":global" : adminConferencePrep ? ":prep" : "");
 const conferenceTransferKey = conferenceKey + ":handoff";
 let conferenceTransferPending = null, conferenceTransferStatus = "", conferenceColleagues = null;
 try { conferenceTransferPending = JSON.parse(sessionStorage.getItem(conferenceTransferKey) || "null"); } catch {}
 try {
   const saved = JSON.parse(sessionStorage.getItem(conferenceKey) || "null");
-  if (saved && Array.isArray(saved.recs) && saved.recs.length <= 10000) {
+  if (!globalConferenceMode && saved && Array.isArray(saved.recs) && saved.recs.length <= 10000) {
     saved.cloudDirty = Boolean(saved.cloudWriteKey) || (saved.cloudDirty ?? !saved.cloudVersion);
     conferenceDraft = saved;
   }
@@ -1116,6 +1127,7 @@ const conferenceLocked = () => Boolean(conferenceSaving || conferenceFinishPendi
 const draftWasRegistered = (day, event) => state.receipts.some((row) =>
   row.conference && row.day === day && (row.event || "principal") === event);
 function conferenceStore(sync = true) {
+  if (globalConferenceMode) return;
   const draft = conferenceDraft;
   if (sync && draft && !conferenceBlockReason(draft)) {
     clearTimeout(conferenceDraftTimer);
@@ -1214,6 +1226,11 @@ function persistConferenceDraft(draft = conferenceDraft) {
   return conferenceDraftQueue;
 }
 window.addEventListener("online", () => {
+  if (current === "conference" && globalConferenceMode) {
+    if (globalPending) void saveGlobalLine();
+    else void refreshGlobalConference(true);
+    return;
+  }
   if (current === "conference" && !conferenceTransferPending) void loadConferenceDrafts();
 });
 async function resumeConferenceDraft(selection) {
@@ -1631,16 +1648,17 @@ function conferenceBlockReason(draft) {
 function conferenceRows() {
   if (!conferenceDraft) return "";
   const rows = visibleConferenceRows();
-  const readOnly = Boolean(conferenceBlockReason(conferenceDraft) || conferenceFinishPending || conferenceTransferPending);
+  const readOnly = Boolean(conferenceBlockReason(conferenceDraft) || conferenceFinishPending || conferenceTransferPending ||
+    (globalConferenceMode && (!hasAccess("receipts.import") || globalPending)));
   const done = conferenceDraft.recs.filter((r) => r.confirmed !== null).length;
   const tracked = attentionMatches(conferenceDraft.recs);
   const index = attentionIndex();
-  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)} · ${receivingModes[conferenceDraft.mode || "mirror"]}</p>${conferenceInvoicePanel(readOnly)}${attentionBanner(tracked, true)}${conferenceDraft.recs.length ? conferenceSummary(done, readOnly) : ""}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
+  return `<p class="conference-subcopy">${esc(conferenceDraft.file)} · ${br(conferenceDraft.date)} · ${receivingModes[conferenceDraft.mode || "mirror"]}</p>${conferenceInvoicePanel(readOnly || globalConferenceMode)}${attentionBanner(tracked, true)}${conferenceDraft.recs.length ? conferenceSummary(done, readOnly) : ""}<div class="conference-filter"><label>Exibir<select aria-label="Filtrar segmento" onchange="conferenceFilter=this.value;conferenceRefresh()"><option value="todos" ${conferenceFilter === "todos" ? "selected" : ""}>Todos</option><option value="medicamentos" ${conferenceFilter === "medicamentos" ? "selected" : ""}>Medicamentos</option><option value="materiais" ${conferenceFilter === "materiais" ? "selected" : ""}>Materiais / correlatos</option><option value="outros" ${conferenceFilter === "outros" ? "selected" : ""}>Outros ou sem classificação</option></select></label><label>Situação<select aria-label="Filtrar situação" onchange="conferenceStatusFilter=this.value;conferenceRefresh()">
 <option value="todos" ${conferenceStatusFilter === "todos" ? "selected" : ""}>Todos</option>
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
 <option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
-</select></label><label>Buscar<input type="search" aria-label="Buscar na checklist" placeholder="Código, descrição ou NF" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" aria-label="Buscar na checklist" placeholder="Código, descrição ou NF" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly || (globalConferenceMode && !canManageGlobal()) || (adminConferencePrep && !globalConferenceMode) ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceInvoiceOptions(notes, selected = "") {
   return notes.map((note) => `<option value="${esc(note)}" ${note === selected ? "selected" : ""}>NF ${esc(note)}</option>`).join("");
@@ -1687,6 +1705,7 @@ function conferenceInvoicePanel(readOnly) {
 }
 function conferenceRowInputs(row, readOnly) {
   const verify = readOnly ? "disabled" : "";
+  const structural = !readOnly && !globalConferenceMode;
   const code = esc(row.code);
   const lines = row.invoiceLines ?? [];
   const outstanding = (conferenceDraft.notes ?? []).filter((note) => !lines.some((line) => line.number === note));
@@ -1696,13 +1715,14 @@ function conferenceRowInputs(row, readOnly) {
     ${row.priorMirrorConfirmation !== undefined ? `<p class="substitute-info">Já conferido com o espelho: ${fmt(row.priorMirrorConfirmation)}. Distribua esse total entre as notas conforme a entrega.</p>` : ""}
     <p data-invoice-mismatch class="attention-alert" ${mismatch ? "" : "hidden"}>${mismatch}</p>
     ${lines.map((line, index) => (!noteFilter || noteFilter === line.number) ? `<div class="invoice-line">
-      <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
+      <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${structural ? "" : "readonly"} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
       <label>Recebido na NF<input data-invoice-received="${index}" aria-label="Recebido ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.confirmed ?? ""}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.value)"></label></div>
       <label class="conference-missing"><input data-invoice-missing="${index}" type="checkbox" ${verify} ${line.confirmed === 0 ? "checked" : ""} onchange="editConferenceInvoiceLine('${code}',${index},'confirmed',this.checked?'0':'')"> Faltou nesta NF</label>
-      ${!readOnly ? `<button type="button" class="btn" onclick="unlinkConferenceInvoice('${code}',${index})">Desvincular NF ${esc(line.number)}</button>` : ""}</div>` : "").join("")}` :
+      ${globalEditor(row.code, line.number)}
+      ${structural ? `<button type="button" class="btn" onclick="unlinkConferenceInvoice('${code}',${index})">Desvincular NF ${esc(line.number)}</button>` : ""}</div>` : "").join("")}` :
     `<label>Quantidade recebida<input type="number" inputmode="decimal" min="0" step="any" aria-label="Quantidade recebida ${code}" ${verify} value="${row.confirmed ?? ""}" onchange="conferenceSet('${code}',this.value)"></label>
-    <label class="conference-missing"><input type="checkbox" ${verify} ${row.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${code}',this.checked)"> Faltou</label>`;
-  return `<div class="conference-inputs">${allocation}${!readOnly && outstanding.length && conferenceDraft.mode === "mixed" ?
+    <label class="conference-missing"><input type="checkbox" ${verify} ${row.confirmed === 0 ? "checked" : ""} onchange="conferenceMissing('${code}',this.checked)"> Faltou</label>${globalEditor(row.code)}`;
+  return `<div class="conference-inputs">${allocation}${structural && outstanding.length && conferenceDraft.mode === "mixed" ?
     `<details class="conference-item-links" data-conference-details="invoice"><summary>Vincular NF ao item</summary><form class="invoice-inline" onsubmit="linkConferenceInvoice(event,'${code}')">
       <label>Nota fiscal<select name="invoice" required>${conferenceInvoiceOptions(outstanding)}</select></label>
       <label>Quantidade declarada na NF<input name="expected" type="number" min="0" step="any" inputmode="decimal" required value="${!lines.length ? row.requested ?? "" : ""}"></label>
@@ -1978,6 +1998,10 @@ function editConferenceInvoiceLine(code, index, field, value) {
     conferenceMessage("Informe uma quantidade válida, com até seis casas decimais.");
     return conferenceRefresh();
   }
+  if (globalConferenceMode) {
+    if (field === "confirmed") void saveGlobalLine(code, line.number, line.confirmed, pending ? null : amount);
+    return;
+  }
   if (!saveInvoiceLines(row, row.invoiceLines.map((item, i) => i === index ? { ...item, [field]: pending ? null : amount } : item))) return conferenceRefresh();
   conferenceStore();
   conferenceUpdateProgress(code);
@@ -2029,12 +2053,13 @@ function conferenceSet(code, value) {
   const n = value.trim() === "" ? null : asNum(value);
   if (
     value.trim() !== "" &&
-    (!number(n) || n < 0 || n > Number.MAX_SAFE_INTEGER)
+    (!number(n) || n < 0 || n > Number.MAX_SAFE_INTEGER || (globalConferenceMode && !invoiceQuantity(n)))
   ) {
     toast("Informe quantidade válida, igual ou maior que zero.");
     conferenceRefresh();
     return;
   }
+  if (globalConferenceMode) return void saveGlobalLine(code, null, row.confirmed, n);
   row.confirmed = n;
   conferenceStore();
   conferenceUpdateProgress(code);
@@ -2042,6 +2067,7 @@ function conferenceSet(code, value) {
 function conferenceMissing(code, checked) {
   if (conferenceLocked()) return conferenceRefresh();
   const row = conferenceDraft.recs.find((r) => r.code === code);
+  if (globalConferenceMode) return void saveGlobalLine(code, null, row.confirmed, checked ? 0 : null);
   if (checked) row.confirmed = 0;
   else if (row.confirmed === 0) row.confirmed = null;
   conferenceStore();
@@ -2051,7 +2077,8 @@ function conferenceUpdateProgress(code) {
   const current = $("conference-content");
   const done = conferenceDraft.recs.filter((item) => item.confirmed !== null).length;
   current.querySelector(".conference-summary").outerHTML = conferenceSummary(done, false);
-  current.querySelector(".conference-end button").disabled = done !== conferenceDraft.recs.length;
+  const finish = current.querySelector(".conference-end button");
+  if (finish) finish.disabled = done !== conferenceDraft.recs.length;
   const row = current.querySelector(`[data-conference-code="${CSS.escape(code)}"]`);
   const item = conferenceDraft.recs.find((entry) => entry.code === code);
   if (!row || !item) return;
@@ -2153,6 +2180,10 @@ async function confirmConferenceFinish(payload) {
     result = await sendConferenceFinish(payload);
   }
   setConferenceFinishPending(null);
+  if (payload.globalId) {
+    globalSession = null;
+    if (window.parent !== window) window.parent.postMessage({ type: "cyara:global-finished" }, location.origin);
+  }
   if (conferenceDraft?.date === result.day && conferenceEvent(conferenceDraft) === result.event) {
     conferenceDraft = null;
     conferenceStore();
@@ -2166,6 +2197,7 @@ async function confirmConferenceFinish(payload) {
 }
 async function conferenceFinish() {
   if (conferenceSaving || conferenceTransferPending || failed || dirty) return;
+  if (globalConferenceMode && (!canManageGlobal() || globalPending || (!globalSession && !conferenceFinishPending))) return;
   let payload = conferenceFinishPending;
   if (!payload && (!conferenceDraft?.recs.length || conferenceDraft.recs.some((row) => row.confirmed === null))) {
     conferenceMessage("Confira todos os itens antes de finalizar.");
@@ -2186,11 +2218,12 @@ async function conferenceFinish() {
       if (afterCounts.length && !confirm(`${afterCounts.length} itens tiveram contagem física hoje. Confirme se chegaram depois da contagem e ainda não entraram no físico.`)) return;
       const attentionReviewed = await reviewMirrorAttention(recs);
       if (!attentionReviewed || current !== "conference" || draft !== conferenceDraft) return;
-      if (!(await persistConferenceDraft(draft)) || !draft.cloudVersion || draft.cloudDirty) {
+      if ((!globalConferenceMode && !(await persistConferenceDraft(draft))) || !draft.cloudVersion || draft.cloudDirty) {
         conferenceMessage("Sincronize a checklist da sua conta antes de finalizar.");
         return;
       }
-      payload = { key: crypto.randomUUID(), day: draft.date, event: conferenceEvent(draft), version: draft.cloudVersion, attentionReviewed, afterCounts };
+      payload = { key: crypto.randomUUID(), day: draft.date, event: conferenceEvent(draft), version: draft.cloudVersion, attentionReviewed, afterCounts,
+        ...(globalConferenceMode ? { globalId: globalSession.id } : {}) };
       setConferenceFinishPending(payload);
     }
     conferenceMessage("Confirmando o fechamento no servidor…");
@@ -2204,6 +2237,7 @@ async function conferenceFinish() {
       await reloadOperationalState().catch(() => {});
       const details = error.codes?.length ? ` Códigos ${error.codes.slice(0, 8).join(", ")}.` : "";
       conferenceMessage(error.message + details);
+      if (globalConferenceMode) await refreshGlobalConference(true);
     } else {
       conferenceMessage(payload ? "A confirmação ainda não chegou. Use Verificar fechamento para consultar o mesmo envio." : error.message);
     }
@@ -2545,13 +2579,15 @@ function conferenceHandoffView(draft) {
     </form></details>`;
 }
 function conferenceView() {
+  if (globalConferenceMode) return globalConferenceView();
   recoverSavedConference();
   const archiveNotice = conferenceBlockReason(conferenceDraft);
   const title = conferenceDraft?.cloudBlocked ? "Checklist atribuída a outro colega" :
     conferenceDraft && receiptBeforeReset(conferenceDraft.date) ? "Consulta de espelho antigo" : "Consulta de manobra já registrada";
   const manual = !conferenceDraft && conferenceMode === "invoice";
-  return `<section class="panel conference-start">
-    <h1 class="conference-title">Arquivos do dia</h1>
+  return `<section class="panel conference-start${adminConferencePrep ? " global-prepare" : ""}">
+    <h1 class="conference-title">${adminConferencePrep ? "Preparar manobra global" : "Arquivos do dia"}</h1>
+    ${adminConferencePrep ? "<p>Carregue o espelho do dia e inclua os PDFs das notas. Revise os documentos e ative para liberar a checklist à equipe.</p>" : ""}
     ${!conferenceDraft ? `<div class="actions conference-modes" aria-label="Origem da conferência">${Object.entries(receivingModes)
       .map(([mode, label]) => `<button type="button" class="btn ${conferenceMode === mode ? "primary" : ""}" aria-pressed="${conferenceMode === mode}" onclick="setConferenceMode('${mode}')">${label}</button>`).join("")}</div>` : ""}
     <div class="conference-sources">
@@ -2565,7 +2601,7 @@ function conferenceView() {
           <input id="conference-file" aria-label="${conferenceDraft ? "Trocar espelho" : "Importar espelho do dia"}" type="file" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12" onchange="conferenceLoad(this)" ${conferenceLocked() ? "disabled" : ""}>
         </label>
       </section>` : ""}
-      ${stockPdfPanel(true)}
+      ${adminConferencePrep ? "" : stockPdfPanel(true)}
     </div>
     ${invoicePdfPanel()}
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
@@ -2587,12 +2623,157 @@ function conferenceView() {
     ${conferenceDraft?.handoff ? `<div class="conference-handoff-reference"><strong>Checklist recebida de ${esc(conferenceDraft.handoff.from)}</strong>
       <small>${time(conferenceDraft.handoff.at)}</small>${conferenceDraft.handoff.note ? `<p>${esc(conferenceDraft.handoff.note)}</p>` : ""}</div>` : ""}
     ${conferenceDraft && !archiveNotice && !conferenceLocked() ? '<div class="actions"><button type="button" class="btn" onclick="persistConferenceDraft()">Salvar rascunho agora</button><button type="button" class="btn" onclick="detachConferenceDraft()">Guardar e abrir outra manobra</button></div>' : ""}
-    ${conferenceDraft?.recs.length && window.hsbBoot.account?.user?.id && !archiveNotice && !conferenceLocked() ? conferenceHandoffView(conferenceDraft) : ""}
+    ${adminConferencePrep && conferenceDraft?.recs.length && !archiveNotice ? `<div class="actions">
+      ${conferenceNeedsWorkbook(conferenceDraft) && !retainedConferenceWorkbook ? '<label>Reanexar espelho original<input id="global-original" type="file" accept=".xlsx,.xlsm"></label>' : ""}
+      <button class="btn primary" type="button" onclick="activatePreparedGlobal()" ${conferenceSaving || invoicePdfBusy || invoicePdfPreview.length ? "disabled" : ""}>Ativar manobra global</button></div>` : ""}
+    ${!adminConferencePrep && conferenceDraft?.recs.length && window.hsbBoot.account?.user?.id && !archiveNotice && !conferenceLocked() ? conferenceHandoffView(conferenceDraft) : ""}
     <p id="conference-handoff-status" role="status">${esc(conferenceTransferStatus)}</p>
     ${failed ? '<button type="button" class="btn" onclick="location.reload()">Atualizar estoque e retomar conferência</button>' : ""}
-    ${conferenceDraft && !archiveNotice ? "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
-    <div id="conference-content">${conferenceRows()}</div></section>${conferenceReport()}`;
+    ${conferenceDraft && !archiveNotice ? adminConferencePrep ? "<h2>Revisar itens da checklist</h2>" : "<h2>Checklist de recebimento</h2><p>Informe a quantidade que chegou ou marque Faltou.</p>" : ""}
+    <div id="conference-content">${conferenceRows()}</div></section>${adminConferencePrep ? "" : conferenceReport()}`;
 
+}
+let globalSession = null, globalLoaded = false, globalReading = null, globalWriting = false;
+let globalPending = null, globalSyncError = "";
+const globalPendingKey = conferenceKey + ":line";
+if (globalConferenceMode) {
+  try { globalPending = JSON.parse(sessionStorage.getItem(globalPendingKey) || "null"); } catch {}
+}
+const canManageGlobal = () => window.hsbBoot.account.user?.isAdmin === true;
+function globalEditor(code, note = "") {
+  const editor = globalConferenceMode && conferenceDraft.lastEditors?.[code + "|" + note];
+  return editor ? `<small class="global-editor">${esc(editor.name)} · ${time(editor.at)}</small>` : "";
+}
+function globalConferenceView() {
+  const active = globalSession;
+  return `<section class="panel conference-start global-conference">
+    <div class="global-conference-head"><div><h1 class="conference-title">Manobra global</h1>
+    ${active ? `<p><strong>${br(active.day)} · ${esc(active.event)}</strong><br>Publicada por ${esc(active.activatedBy)} · ${time(active.activatedAt)}</p>` :
+      `<p>${globalLoaded ? "Aguardando a publicação de uma manobra pelo Admin." : "Consultando manobra ativa…"}</p>`}</div>
+      <button type="button" class="btn" onclick="refreshGlobalConference(true)">Atualizar checklist</button></div>
+    ${active ? `<p>${hasAccess("receipts.import") ? "Informe o recebido ou marque Faltou." : "Acompanhe o progresso da equipe."} ${canManageGlobal() ? "" : "O Admin finaliza a conferência."}</p>` : ""}
+    <div class="actions">
+      ${globalPending ? '<button id="global-retry" type="button" class="btn primary" onclick="saveGlobalLine()">Reenviar confirmação</button>' : ""}
+      ${conferenceFinishPending && canManageGlobal() ? '<button type="button" class="btn primary" onclick="conferenceFinish()">Verificar fechamento</button>' : ""}</div>
+    <p id="conference-status" role="status" aria-live="polite">${esc(conferenceStatus)}</p>
+    <p id="global-sync-error" role="status">${esc(globalSyncError)}</p>
+    <div id="conference-content">${conferenceRows()}</div>
+  </section>${!active && globalLoaded ? conferenceReport() : ""}`;
+}
+function refreshGlobalConference(force = false) {
+  if (current !== "conference" || !globalConferenceMode || (!force && (
+    document.hidden || globalWriting || globalPending || conferenceSaving || conferenceFinishPending ||
+    document.activeElement?.matches("#conference-content input:not([type=search]), #conference-content select")))) return;
+  if (globalReading) return globalReading;
+  const params = !force && globalSession ? "?" + new URLSearchParams({
+    id: globalSession.id, version: globalSession.version,
+  }) : "";
+  globalReading = (async () => {
+    try {
+      const response = await hsbFetch("/api/conference-global" + params, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw Error();
+      globalSyncError = "";
+      if ($("global-sync-error")) $("global-sync-error").textContent = "";
+      if (response.status === 204) return;
+      const { active, draft } = await response.json();
+      if (!force && document.activeElement?.matches("#conference-content input:not([type=search]), #conference-content select")) return;
+      const previous = globalSession;
+      const initial = !globalLoaded;
+      globalLoaded = true;
+      globalSession = active;
+      conferenceDraft = active ? { ...draft, cloudVersion: active.version } : null;
+      if (active?.id !== previous?.id) {
+        conferenceFilter = conferenceStatusFilter = "todos";
+        conferenceQuery = conferenceParams.has("code") ? "cod:" + conferenceParams.get("code") : "";
+        conferenceInvoiceFilter = "";
+        if (!active && previous) {
+          conferenceMessage("A manobra global foi encerrada.");
+          await reloadOperationalState().catch(() => {});
+        }
+      }
+      if (current !== "conference") return;
+      if (initial || active?.id !== previous?.id) render();
+      else if (active && (force || active.version !== previous.version))
+        conferenceRefresh(document.activeElement?.matches("#conference-content input[type=search]"));
+    } catch {
+      globalSyncError = "Sem sincronização. Toque em Atualizar checklist para tentar novamente.";
+      if ($("global-sync-error")) $("global-sync-error").textContent = globalSyncError;
+    }
+  })().finally(() => { globalReading = null; });
+  return globalReading;
+}
+function setGlobalPending(payload) {
+  globalPending = payload;
+  try {
+    if (payload) sessionStorage.setItem(globalPendingKey, JSON.stringify(payload));
+    else sessionStorage.removeItem(globalPendingKey);
+  } catch {}
+}
+async function saveGlobalLine(code, note, before, confirmed) {
+  if (!hasAccess("receipts.import") || conferenceSaving || conferenceFinishPending) return;
+  if (globalWriting || (code && globalPending)) {
+    conferenceMessage("Aguarde a confirmação da linha anterior.");
+    return;
+  }
+  const payload = code && globalSession ? { id: globalSession.id, key: crypto.randomUUID(), code, note, before, confirmed } : globalPending;
+  if (!payload) return;
+  globalWriting = true;
+  setGlobalPending(payload);
+  conferenceMessage("Salvando confirmação…");
+  try {
+    if (globalReading) await globalReading;
+    const response = await hsbFetch("/api/conference-global/lines", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-HSB-Request": "1" },
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw Object.assign(Error(result.message || "Não foi possível confirmar esta linha."), { status: response.status });
+    }
+    setGlobalPending(null);
+    conferenceMessage("Confirmação salva.");
+    await refreshGlobalConference(true);
+  } catch (error) {
+    if (error.status && error.status < 500) {
+      setGlobalPending(null);
+      conferenceMessage(error.message);
+      await refreshGlobalConference(true);
+    } else {
+      conferenceMessage("O servidor ainda não confirmou esta linha. Use Reenviar confirmação.");
+    }
+  } finally {
+    globalWriting = false;
+    if (current === "conference" && globalPending) render();
+    else if (current === "conference" && $("global-retry")) $("global-retry").remove();
+  }
+}
+async function activatePreparedGlobal() {
+  const draft = conferenceDraft;
+  if (!adminConferencePrep || !canManageGlobal() || !draft?.recs.length || conferenceLocked() ||
+    conferenceLoading || invoicePdfBusy || invoicePdfPreview.length || conferenceBlockReason(draft)) return;
+  if (!confirm(`Ativar para toda a equipe? ${draft.recs.length} materiais · ${draft.notes?.length || 0} notas fiscais.`)) return;
+  conferenceSaving = true;
+  try {
+    if (conferenceNeedsWorkbook(draft)) {
+      const original = retainedConferenceWorkbook?.date === draft.date && retainedConferenceWorkbook.event === conferenceEvent(draft)
+        ? retainedConferenceWorkbook.file : $("global-original")?.files[0];
+      if (!original) throw Error("Selecione o espelho original antes de ativar.");
+      await attachHandoffWorkbook(original, draft);
+    }
+    if (!(await persistConferenceDraft(draft)) || !draft.cloudVersion) throw Error("Salve o rascunho antes de ativar.");
+    await sendOperationalChange("/api/admin/conference-global", {
+      day: draft.date, event: conferenceEvent(draft), version: draft.cloudVersion,
+    });
+    conferenceDraft = null;
+    conferenceStore(false);
+    if (window.parent !== window) window.parent.postMessage({ type: "cyara:global-activated" }, location.origin);
+    else location.search = "?view=conference&global=1&adminPrep=1";
+  } catch (error) {
+    conferenceMessage(error.message || "Não foi possível confirmar a ativação. Tente novamente.");
+  } finally {
+    conferenceSaving = false;
+    if (current === "conference") render();
+  }
 }
 function importView() {
   let p = pending;
@@ -5083,6 +5264,7 @@ async function init() {
   const params = new URLSearchParams(location.search);
   const requested = params.get("view");
   if (requested) navigate(requested, Object.fromEntries(params));
+  if (globalConferenceMode) setInterval(refreshGlobalConference, 5000);
   if (requested === "email") {
     const report = params.get("report");
     if (report) {
