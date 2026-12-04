@@ -61,4 +61,8 @@ Em **Conferência**, escolha **Nota fiscal** ou abra um espelho e use **Carregar
 
 Na importação do saldo, use o relatório WATE2110 completo. Confira a emissão e o total de páginas e códigos, depois confirme a coluna **Saldo** como referência sistêmica. A importação preserva os registros físicos e os saldos dos códigos ausentes. O servidor recusa um relatório se ele voltaria a uma referência sistêmica anterior.
 
-Em **Relatórios e consultas** ou pelo atalho no **Observatório**, carregue o PDF de estoque organizado em **Consultar substitutos pelo PDF**. A consulta usa os códigos do arquivo para localizar vínculos no catálogo, consulta os saldos atuais do Cyara e exporta cada relação em Excel. Os códigos sem relações registradas aparecem no resultado para revisão.
+Em **Relatórios e consultas**, use **Consultar substitutos pelo PDF** para conferir os códigos do arquivo e os vínculos do catálogo. A consulta usa os saldos atuais do Cyara e exporta cada relação em Excel. Os códigos sem relações registradas aparecem no resultado para revisão.
+
+Em **Resuprimentos**, carregue a lista organizada para começar pelos códigos zerados no saldo sistêmico do Cyara. Confira o estoque físico e os similares de cada código. Informe a quantidade e marque **Revisado para pedir**. O Excel do pedido inclui somente os materiais marcados e uma aba com os vínculos. Ao exportar, o Cyara reconfirma os saldos e pede nova revisão se a posição do código ou dos seus substitutos mudou.
+
+O seletor **Carregar PDFs das notas** aceita vários arquivos e mantém cada NF em sua própria linha de confirmação. Você pode acrescentar arquivos à prévia ou à checklist aberta e filtrar por documento. Use a busca para localizar o código, a descrição ou a referência da NF.

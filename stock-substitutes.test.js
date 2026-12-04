@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { formatSubstituteBalance, indexStockSubstitutes, substituteRisk } from "./public/stock-substitutes.js";
+import { formatSubstituteBalance, indexStockSubstitutes, resupplyStatus, substituteRisk } from "./public/stock-substitutes.js";
 
 test("vínculos declarados têm precedência e referências inversas e familiares continuam identificadas", () => {
   const result = indexStockSubstitutes([
@@ -52,6 +52,17 @@ test("uma unidade de medida gravada por importações antigas não vira vínculo
   assert.deepEqual(resolve("10").entries.map(({ code }) => code), ["30"]);
   assert.deepEqual(resolve("20").entries, []);
   assert.equal(resolve("30").official, 1);
+});
+
+test("ressuprimento separa saldos desconhecidos, físico disponível e possível bloqueio no CD", () => {
+  const none = { entries: [], official: 0, unknown: 0 };
+  assert.equal(resupplyStatus({ s: null }, none), "unknown");
+  assert.equal(resupplyStatus({ s: 4, f: 0 }, none), "stock");
+  assert.equal(resupplyStatus({ s: 0, f: 4 }, none), "physical");
+  assert.equal(resupplyStatus({ s: 0, f: 0 }, { ...none, official: 1 }), "cd");
+  assert.equal(resupplyStatus({ s: 0, f: 0 }, { ...none, entries: [{ system: 0, physical: 6 }] }), "similar");
+  assert.equal(resupplyStatus({ s: 0, f: 0 }, { ...none, entries: [{ system: null }], unknown: 1 }), "unknown-related");
+  assert.equal(resupplyStatus({ s: 0, f: 0 }, none), "unmapped");
 });
 
 test("todos os vínculos do cadastro original aparecem uma vez por código", () => {

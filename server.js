@@ -334,7 +334,7 @@ app.get("/health", (_, res) =>
     stockExceptionsVersion: 1,
     recoveryVersion: 1,
     receivingHandoffVersion: 1,
-    hospitalDocumentsVersion: 1,
+    hospitalDocumentsVersion: 2,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,

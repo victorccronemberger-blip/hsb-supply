@@ -933,6 +933,11 @@
       .invoice-pdf-items li, .pdf-related-results > li { border: 1px solid var(--line); border-radius: 8px; padding: 9px; overflow-wrap: anywhere; }
       .invoice-pdf-items small, .pdf-related-results > li > small { display: block; margin: 3px 0; }
       .invoice-pdf-panel, .pdf-related-panel { margin: 12px 0; }
+      .invoice-pdf-document { padding: 12px 0; border-top: 1px solid var(--line); }
+      .resupply-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
+      .resupply-form input { min-height: 44px; font-size: 16px; }
+      .resupply-form .attention-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+      .resupply-form input[type="checkbox"] { width: 20px; min-height: 20px; }
       #conference-invoice-results, #conference-invoice-chosen { flex-basis: 100%; }
       #conference-invoice-results:empty, #conference-invoice-chosen:empty { display: none; }
       #conference-invoice-results .btn { text-align: left; white-space: normal; }
@@ -1023,6 +1028,7 @@
         ≡ <em>Histórico e auditoria</em>
       </button>
       <div class="navtitle">Sistema</div>
+      <button class="nav" data-view="resupply">↑ <em>Resuprimentos</em></button>
       <button class="nav" data-view="reports">↓ <em>Relatórios Excel</em></button>
       <button class="nav" data-view="settings">
         ⚙ <em>Configurações e backup</em>
