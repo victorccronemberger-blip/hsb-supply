@@ -13,7 +13,7 @@ export async function readStockPdf(bytes) {
     if (!pdf.numPages || pdf.numPages > 500) throw Error("PDF fora do limite de 500 páginas.");
     const balances = new Map();
     const descriptions = new Map();
-    let date;
+    let date, reportedAt;
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const { items } = await page.getTextContent();
@@ -29,11 +29,12 @@ export async function readStockPdf(bytes) {
       const numbers = cells.filter((x) => x.text.startsWith("Página:"));
       if (!numbers.length || numbers.some((x) => x.text !== `Página: ${i}/${pdf.numPages}`))
         fail("numeração incompleta ou fora de ordem.");
-      const stamp = cells.find((x) => x.text.startsWith("Impresso em:"))?.text.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+      const stamp = cells.find((x) => x.text.startsWith("Impresso em:"))?.text.match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}:\d{2}:\d{2}))?/);
       if (!stamp) fail("data do relatório ausente.");
       const day = `${stamp[3]}-${stamp[2]}-${stamp[1]}`;
       if (date && day !== date) fail("data diferente das demais páginas.");
       date = day;
+      if (i === 1 && stamp[4]) reportedAt = `${day}T${stamp[4]}-03:00`;
       const codes = cells.filter((x) => x.line >= 106 && x.line < 526 && Math.abs(x.end - 64) < 1 && /^\d{1,8}$/.test(x.text))
         .sort((a, b) => a.line - b.line);
       const descriptionsColumn = cells.filter((x) => Math.abs(x.col - 69) < 0.5);
@@ -53,13 +54,13 @@ export async function readStockPdf(bytes) {
           .sort((a, b) => a.line - b.line)
           .map((cell) => cell.text)
           .join(" ");
-        const unit = cells.find((cell) => Math.abs(cell.col - 427) < 0.5 &&
-          Math.abs(cell.line - code.line) < 1)?.text ?? "";
+        const unit = cells.filter((cell) => Math.abs(cell.col - 427) < 0.5 && cell.line >= code.line - 1 && cell.line < end - 1)
+          .sort((a, b) => a.line - b.line).map((cell) => cell.text).join(" ").replace(/-\s+/g, "-");
         if (name) descriptions.set(code.text, { name, unit });
       }
       page.cleanup();
     }
-    return { date, pages: pdf.numPages, balances, descriptions };
+    return { date, reportedAt, pages: pdf.numPages, balances, descriptions };
   } finally {
     await task.destroy();
   }

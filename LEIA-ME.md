@@ -54,3 +54,11 @@ A validação preventiva observa a idade do saldo escolhido na configuração de
 A Lista Crítica, o Relatório NS, o Observatório e a ficha mostram os vínculos do cadastro com os saldos e as referências de cada código. Um substituto oficial com saldo sistêmico positivo gera **Possível bloqueio no CD**. Vínculos mapeados, inversos e de família aparecem com sua origem para validação. O alerta usa o sistêmico do substituto, mesmo quando o físico está em zero. As quantidades sugeridas continuam vinculadas ao código principal.
 
 O NS inclui os vínculos de materiais faltantes, parciais selecionados e códigos incluídos nas listas críticas. Use **Atualizar saldos** antes de enviar para consultar a posição mais recente e preservar a classificação do e-mail. O Excel da Lista Crítica e do Observatório inclui uma aba filtrável com cada relação. A checklist e a planilha preenchida da Manobra seguem os códigos comprados no espelho e nas notas vinculadas.
+
+## PDFs do hospital
+
+Em **Conferência**, escolha **Nota fiscal** ou abra um espelho e use **Carregar PDF da nota**. O formulário CATE687 informa número da NF, emissão, controle e quantidades declaradas. A prévia valida a numeração das páginas e o total de linhas. Linhas repetidas do mesmo código e unidade são somadas, com as ocorrências preservadas para consulta. Confirme na checklist as quantidades realmente recebidas.
+
+Na importação do saldo, use o relatório WATE2110 completo. Confira a emissão e o total de páginas e códigos, depois confirme a coluna **Saldo** como referência sistêmica. A importação preserva os registros físicos e os saldos dos códigos ausentes. O servidor recusa um relatório se ele voltaria a uma referência sistêmica anterior.
+
+Em **Relatórios e consultas** ou pelo atalho no **Observatório**, carregue o PDF de estoque organizado em **Consultar substitutos pelo PDF**. A consulta usa os códigos do arquivo para localizar vínculos no catálogo, consulta os saldos atuais do Cyara e exporta cada relação em Excel. Os códigos sem relações registradas aparecem no resultado para revisão.

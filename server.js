@@ -11,6 +11,7 @@ import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptReset
   validReceivingMode, validConferenceNotes, validReceiptInvoices, attentionSourceKey, validAttentionSources,
   hasReceiptShortfall, stocktakeClosingDifference } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
+import { readTransferNotePdf } from "./transfer-note-pdf.js";
 import { applyMovement, saoPauloDay } from "./movement-rules.js";
 import { installAuth, actorFor } from "./auth.js";
 import { stocktakeReportRows, stocktakeReportXlsx, stocktakeReportPrint } from "./stocktake-report.js";
@@ -333,6 +334,7 @@ app.get("/health", (_, res) =>
     stockExceptionsVersion: 1,
     recoveryVersion: 1,
     receivingHandoffVersion: 1,
+    hospitalDocumentsVersion: 1,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
@@ -1134,9 +1136,23 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
     res.status(error.status).json({ message: error.message, codes: error.codes });
   }
 });
+let activeNoteReads = 0;
+app.post("/api/transfer-note-pdf", draftGuard, express.raw({ type: "application/pdf", limit: "10mb" }), async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== "%PDF-")
+    return res.status(422).json({ message: "Selecione o PDF do formulário de transferência." });
+  if (activeNoteReads >= 3) return res.status(429).json({ message: "Há notas em leitura. Aguarde alguns instantes e tente novamente." });
+  activeNoteReads++;
+  try {
+    res.json(await readTransferNotePdf(req.body));
+  } catch (error) {
+    res.status(422).json({ message: error.message || "Não foi possível validar a nota inteira." });
+  } finally {
+    activeNoteReads--;
+  }
+});
 let pdfBusy = false;
 app.post("/api/stock-pdf", (req, res, next) => {
-  if (auth.requirePermission(req, res, "inventory.write")) next();
+  if (auth.requirePermission(req, res, req.query.purpose === "lookup" ? "inventory.read" : "inventory.write")) next();
 }, express.raw({ type: "application/pdf", limit: "10mb" }), async (req, res) => {
   if (!Buffer.isBuffer(req.body) || req.body.subarray(0, 5).toString() !== "%PDF-")
     return res.status(422).json({ message: "Selecione um PDF de Saldo de Estoque." });
@@ -1144,7 +1160,11 @@ app.post("/api/stock-pdf", (req, res, next) => {
   pdfBusy = true;
   try {
     const digest = createHash("sha256").update(req.body).digest("hex");
-    const { date, pages, balances, descriptions } = await readStockPdf(req.body);
+    const { date, reportedAt, pages, balances, descriptions } = await readStockPdf(req.body);
+    if (!validCalendarDate(date)) throw Error("A referência do relatório está inválida.");
+    if (req.query.purpose === "lookup") {
+      return res.json({ date, reportedAt, pages, items: [...balances].map(([code, balance]) => ({ code, balance, ...descriptions.get(code) })) });
+    }
     const current = one.get();
     const state = JSON.parse(current.body);
     const catalog = new Set(state.items.map((row) => row.code));
@@ -1161,6 +1181,13 @@ app.post("/api/stock-pdf", (req, res, next) => {
     const previousDigest = previous?.detail.match(/SHA-256 ([a-f0-9]{64})$/)?.[1] ?? null;
     const already = previousDigest === digest;
     const replacement = !!previous && !already;
+    const latestDate = state.audit.findLast((event) => event.action === "Importação diária de saldo sistêmico")?.detail.slice(0, 10);
+    const previousPrint = previous?.detail.match(/Emitido em (\S+) ·/)?.[1];
+    const newerCodes = state.items.filter((row) => balances.has(row.code) && row.sd && row.sd > date).length;
+    const dateRestriction = date > saoPauloDay() ? "O relatório tem data futura." :
+      newerCodes ? `${newerCodes} códigos já têm saldo sistêmico com referência posterior. Use um relatório mais recente.` :
+      latestDate && latestDate > date ? `Já foi gravado um relatório sistêmico com data posterior a ${date}.` :
+      reportedAt && previousPrint && reportedAt < previousPrint ? "Já foi gravado um relatório emitido mais tarde nessa data." : "";
     const canReplace = !!req.bootstrap || !!req.permissions?.["backup.restore"];
     const changedRows = state.items.filter((row) => balances.has(row.code) && balances.get(row.code) !== row.s);
     const balanceChanges = changedRows.slice(0, 12).map(({ code, name, s }) => ({
@@ -1169,7 +1196,7 @@ app.post("/api/stock-pdf", (req, res, next) => {
     const changed = changedRows.length;
     const incomplete = unknown.filter((row) => !row.name).map((row) => row.code);
     const missingOfficial = restoreSlo.filter((row) => !balances.has(row.code));
-    const preview = { date, pages, items: balances.size, preserved, changed, newCodes: unknown.length,
+    const preview = { date, reportedAt, dateRestriction, pages, items: balances.size, preserved, changed, newCodes: unknown.length,
       officialCatalogRestored: missingOfficial.length, balanceChanges,
       unknown: unknown.slice(0, 12).map(({code, name, unit}) => ({ code, name, unit })),
       incomplete, revision: current.rev, digest, already, replacement, canReplace };
@@ -1177,18 +1204,18 @@ app.post("/api/stock-pdf", (req, res, next) => {
     if (!auth.requirePermission(req, res, "inventory.write")) return;
     if (String(current.rev) !== req.query.revision || digest !== req.query.digest)
       return res.status(409).json({ message: "O estoque ou o arquivo mudou. Gere a prévia novamente." });
-    if (date !== saoPauloDay() || already)
-      return res.status(422).json({ message: already ? "O PDF deste dia já foi gravado." : "Para gravar, use o PDF com a data de hoje." });
+    if (dateRestriction || already)
+      return res.status(422).json({ message: already ? "O PDF deste dia já foi gravado." : dateRestriction });
     if (replacement && !auth.requirePermission(req, res, "backup.restore")) return;
     if (replacement && req.query.replace !== "1")
-      return res.status(422).json({ message: "Confirme a correção do saldo já importado hoje." });
+      return res.status(422).json({ message: "Confirme a correção do saldo já importado nessa data." });
     if (incomplete.length || (unknown.length && req.query.addCodes !== "1"))
       return res.status(422).json({ message: incomplete.length
         ? `Descrição ausente para os códigos ${incomplete.slice(0, 8).join(", ")}. Confira o relatório de origem.`
         : "Confirme a inclusão dos novos códigos identificados no PDF." });
     const at = new Date().toISOString();
     const additions = unknown.filter(({ code }) => !officialAdditions.has(code)).map(({ code, name, unit }) => previousCatalog.get(code) ?? {
-      code, name, p12: "", segment: "", group: "RELATÓRIO SLO", family: unit ?? "",
+      code, name, p12: "", segment: unit ?? "", group: "RELATÓRIO SLO", family: "",
       subs: [], extra: [], members: [], cd30: null, hist: null, factor: null,
     });
     state.items.push(...[...restoreSlo, ...additions].map((row) => ({
@@ -1206,7 +1233,7 @@ app.post("/api/stock-pdf", (req, res, next) => {
     }
     const actor = actorFor(req);
     state.audit.push({ at, action: "Importação diária de saldo sistêmico", code: "",
-      detail: `${date} · ${pages} páginas · ${balances.size} códigos no PDF · ${changed} alterados · ${preserved} saldos de códigos ausentes preservados · ${unknown.length} novos no relatório${missingOfficial.length ? " · " + missingOfficial.length + " recuperados do catálogo" : ""}${previousDigest ? " · Corrige " + previousDigest : ""} · SHA-256 ${digest}`, actor });
+      detail: `${date} · ${pages} páginas · ${balances.size} códigos no PDF · ${changed} alterados · ${preserved} saldos de códigos ausentes preservados · ${unknown.length} novos no relatório${missingOfficial.length ? " · " + missingOfficial.length + " recuperados do catálogo" : ""}${previousDigest ? " · Corrige " + previousDigest : ""}${reportedAt ? " · Emitido em " + reportedAt : ""} · SHA-256 ${digest}`, actor });
     if (!validBackup(state, [...knownPdfCodes, ...additions])) throw Error("O conjunto de saldos não passou na validação do estoque.");
     db.exec("BEGIN IMMEDIATE");
     try {

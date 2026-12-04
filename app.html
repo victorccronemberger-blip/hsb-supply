@@ -929,6 +929,10 @@
       .invoice-tags li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 8px; border-radius: 7px; background: #eaf2f8; overflow-wrap: anywhere; }
       .invoice-new-item { border-top: 1px solid #d8e2ed; padding-top: 10px; }
       .conference-invoices summary { min-height: 44px; line-height: 44px; cursor: pointer; }
+      .invoice-pdf-items, .pdf-related-results { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+      .invoice-pdf-items li, .pdf-related-results > li { border: 1px solid var(--line); border-radius: 8px; padding: 9px; overflow-wrap: anywhere; }
+      .invoice-pdf-items small, .pdf-related-results > li > small { display: block; margin: 3px 0; }
+      .invoice-pdf-panel, .pdf-related-panel { margin: 12px 0; }
       #conference-invoice-results, #conference-invoice-chosen { flex-basis: 100%; }
       #conference-invoice-results:empty, #conference-invoice-chosen:empty { display: none; }
       #conference-invoice-results .btn { text-align: left; white-space: normal; }

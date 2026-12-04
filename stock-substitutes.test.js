@@ -43,6 +43,17 @@ test("apresenta a data de referência e o horário do registro no fuso da opera�
   assert.equal(formatSubstituteBalance(null), "Sem registro");
 });
 
+test("uma unidade de medida gravada por importações antigas não vira vínculo de substituição", () => {
+  const resolve = indexStockSubstitutes([
+    { code: "10", group: "RELATÓRIO SLO", family: "Frasco", s: 1, f: 0 },
+    { code: "20", group: "RELATÓRIO SLO", family: "Frasco", s: 80, f: 50 },
+    { code: "30", subs: ["10"] },
+  ]);
+  assert.deepEqual(resolve("10").entries.map(({ code }) => code), ["30"]);
+  assert.deepEqual(resolve("20").entries, []);
+  assert.equal(resolve("30").official, 1);
+});
+
 test("todos os vínculos do cadastro original aparecem uma vez por código", () => {
   const { items } = JSON.parse(readFileSync(new URL("./private/initial.json", import.meta.url)));
   const resolve = indexStockSubstitutes(items);

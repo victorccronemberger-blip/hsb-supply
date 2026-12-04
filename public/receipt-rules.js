@@ -43,6 +43,13 @@ export const validConferenceNotes = (notes) => Array.isArray(notes) && notes.len
 export const invoiceQuantity = (value) => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER && Number(value.toFixed(6)) === value;
 export const invoiceSum = (lines, field) => Number(lines.reduce((total, line) => total + line[field], 0).toFixed(6));
 export const invoiceReceived = (lines) => lines.some((line) => line.confirmed === null) ? null : invoiceSum(lines, "confirmed");
+function validInvoicePdf(source) {
+  return source && typeof source.digest === "string" && /^[a-f0-9]{64}$/.test(source.digest) &&
+    typeof source.control === "string" && /^\d{1,24}$/.test(source.control) &&
+    typeof source.issuedAt === "string" && Number.isFinite(Date.parse(source.issuedAt)) &&
+    Array.isArray(source.lines) && source.lines.length > 0 && source.lines.length <= 1000 &&
+    source.lines.every((line) => line && Number.isInteger(line.page) && line.page > 0 && line.page <= 100 && invoiceQuantity(line.quantity));
+}
 export function validReceiptInvoices(row, mode, notes) {
   const lines = row.invoiceLines === undefined ? [] : row.invoiceLines;
   if (!validReceivingMode(mode) || !Array.isArray(lines) || lines.length > 100 ||
@@ -50,7 +57,8 @@ export function validReceiptInvoices(row, mode, notes) {
       (mode === "mirror" && lines.length) || ((mode === "invoice" || row.invoiceOnly) && (!lines.length || row.workbook))) return false;
   if (!lines.length) return true;
   if (lines.some((line) => !line || !validInvoice(line.number) || (notes && !notes.has(line.number)) ||
-      !invoiceQuantity(line.expected) || (line.confirmed !== null && !invoiceQuantity(line.confirmed))) ||
+      !invoiceQuantity(line.expected) || (line.confirmed !== null && !invoiceQuantity(line.confirmed)) ||
+      (line.pdf !== undefined && !validInvoicePdf(line.pdf))) ||
       new Set(lines.map((line) => line.number)).size !== lines.length) return false;
   const expected = invoiceSum(lines, "expected");
   const received = invoiceReceived(lines);
