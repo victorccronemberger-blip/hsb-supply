@@ -42,6 +42,10 @@
 .global-conference .global-document-summary { margin: 8px 0; }
 .global-document-summary > summary { min-height: 44px; align-content: center; font-weight: 650; cursor: pointer; }
 .global-conference .conference-subcopy { overflow-wrap: anywhere; }
+.conference-page { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-block: 14px; font-variant-numeric: tabular-nums; }
+.attention-list-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin: 12px 0; }
+.attention-list-search label { display: grid; gap: 5px; min-width: 0; flex: 1 1 210px; }
+.attention-list-search input { min-width: 0; width: 100%; }
 .global-conference :is(#conference-status, #global-sync-error):empty { display: none; }
 :is(.global-conference, .global-prepare) .conference-row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
