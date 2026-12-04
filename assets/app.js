@@ -222,7 +222,7 @@ function getRows() {
 function tags(x) {
   return `<span class="pill ${x.status === "Crítico" ? "red" : x.status === "Suficiente" ? "teal" : x.status === "Sem saldo" || x.status === "Sem meta" ? "gold" : ""}">${esc(x.status)}</span>`;
 }
-const { formatSubstituteBalance, indexStockSubstitutes, substituteKinds, substituteRisk } = window.hsbSubstitutes;
+const { formatSubstituteBalance, indexStockSubstitutes, stockPresentation, substituteKinds, substituteRisk } = window.hsbSubstitutes;
 let substitutesSource, substitutesIndex;
 function itemSubstitutes(code) {
   if (substitutesSource !== state.items) {
@@ -235,7 +235,8 @@ const substituteSystem = ({ system, item }) => formatSubstituteBalance(system, i
 const substitutePhysical = ({ physical, item }) => formatSubstituteBalance(physical, item?.fd, item?.ft, item?.fsource);
 function substituteText(entry) {
   const { code, kind, item } = entry;
-  return `${code}${item ? " · " + item.name + (item.segment ? " · " + item.segment : "") : " · Código sem cadastro"} | ${substituteKinds[kind]} | Sistêmico: ${substituteSystem(entry)} | Físico: ${substitutePhysical(entry)}`;
+  const unit = stockPresentation(item);
+  return `${code}${item ? " · " + item.name + (unit ? " · " + unit : "") : " · Código sem cadastro"} | ${substituteKinds[kind]} | Sistêmico: ${substituteSystem(entry)} | Físico: ${substitutePhysical(entry)}`;
 }
 function subsText(x, extra = false) {
   return itemSubstitutes(x.code).entries.filter((entry) => (entry.kind !== "official") === extra).map(substituteText).join("\n") || "—";
@@ -247,7 +248,7 @@ function subsHtml(x, { showEmpty = false } = {}) {
     <ul>${related.entries.map((entry) => {
       const { code, item, kind, system } = entry;
       return `<li><strong>${item ? `<a target="_top" href="${materialLink('item/' + code, {})}">${esc(code)}</a>` : esc(code)} · ${esc(item?.name || "Código sem cadastro")}</strong>
-          <small>${esc(substituteKinds[kind])}${item?.segment ? " · " + esc(item.segment) : ""}${item?.p12 ? " · P12 " + esc(item.p12) : ""}</small>
+          <small>${esc(substituteKinds[kind])}${stockPresentation(item) ? " · " + esc(stockPresentation(item)) : ""}${item?.p12 ? " · P12 " + esc(item.p12) : ""}</small>
           <small${system > 0 ? ' class="substitute-positive"' : ""}>Sistêmico ${esc(substituteSystem(entry))}</small>
           <small>Físico ${esc(substitutePhysical(entry))}</small></li>`;
     }).join("")}</ul></details>`;
@@ -272,7 +273,7 @@ function metric(label, n) {
   return `<div class="metric"><span>${label}</span><b>${number(n) ? fmt(n) : esc(n ?? "—")}</b></div>`;
 }
 const { receiptIdentity, receiptKey, planReceipts, receiptResetAt, receiptResetDay, physicalCountDay,
-  receivingModes, invoiceReference, validConferenceNotes, invoiceQuantity, invoiceSum, invoiceReceived,
+  receivingModes, invoiceReference, validConferenceNotes, validReceiptInvoices, invoiceQuantity, invoiceSum, invoiceReceived,
   latestReceipts, hasReceiptShortfall, stocktakeClosingDifference, attentionSourceKey, validAttentionSources } = window.hsbReceiptRules;
 let receiptEvent = "principal";
 function activeReceipts() {
@@ -607,6 +608,7 @@ function navigate(v, context = {}) {
     void loadAttentionTeam();
   }
   if (v === "stocktake") void loadStocktake(context.session, context.code);
+  if (v === "reports" && context.relations === "1") $("pdf-related-file")?.closest("label")?.scrollIntoView();
   if (v === "conference") {
     void loadConferenceDrafts().then(() => {
       const draft = context.draft;
@@ -1380,6 +1382,7 @@ function attentionView() {
   const editing = list.find((entry) => entry.code === attentionCode);
   return `<section class="panel attention-panel">
     <h1>Observatório</h1><p>Acompanhe os materiais em Atenção e consulte os saldos dos similares e substitutos.</p>
+    <a class="btn operation-context-link" target="_top" href="${materialLink('module/reports', { relations: '1' })}">Consultar substitutos pelo PDF</a>
     ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
       <button type="button" class="btn" onclick="navigate('attention')">Ver checklist completa</button></div>` : ""}
     ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
@@ -1653,15 +1656,20 @@ function conferenceInvoicePanel(readOnly) {
   }
   const notes = conferenceDraft.notes ?? [];
   const counts = new Map();
+  const sources = new Map();
   for (const row of conferenceDraft.recs) {
-    for (const line of row.invoiceLines ?? []) counts.set(line.number, (counts.get(line.number) ?? 0) + 1);
+    for (const line of row.invoiceLines ?? []) {
+      counts.set(line.number, (counts.get(line.number) ?? 0) + 1);
+      if (line.pdf) sources.set(line.number, line.pdf);
+    }
   }
   return `<section class="conference-invoices" aria-label="Notas fiscais da manobra"><h3>Notas fiscais</h3>
     ${!readOnly ? `<form class="invoice-inline" onsubmit="addConferenceInvoice(event)"><label>Número ou referência da NF<input id="conference-invoice-reference" maxlength="36" required placeholder="Ex.: 001234 / S2"></label>
       <button type="submit" class="btn">Adicionar NF</button></form>` : ""}
     ${notes.length ? `<ul class="invoice-tags">${notes.map((note, index) => {
       const count = counts.get(note) ?? 0;
-      return `<li><span><strong>NF ${esc(note)}</strong> · ${count ? `${count} item(ns)` : "Aguardando vínculo"}</span>
+      const source = sources.get(note);
+      return `<li><span><strong>NF ${esc(note)}</strong> · ${count ? `${count} item(ns)` : "Aguardando vínculo"}${source ? ` · PDF controle ${esc(source.control)}` : ""}</span>
         ${!readOnly && !count ? `<button type="button" class="btn" onclick="removeConferenceInvoice(${index})" aria-label="Remover NF ${esc(note)}">Remover</button>` : ""}</li>`;
     }).join("")}</ul>` : ""}
     ${!readOnly && notes.length ? `${conferenceDraft.mode === "mixed" ? '<details data-invoice-item-picker><summary>Adicionar item de uma NF</summary>' : ""}<form class="invoice-inline invoice-new-item" onsubmit="addConferenceInvoiceItem(event)">
@@ -1704,9 +1712,113 @@ function conferenceInvoiceMismatch(row) {
     `Espelho solicita ${fmt(row.requested)} · Notas declaram ${fmt(expected)}` : "";
 }
 let conferenceInvoiceMaterial = "";
+let invoicePdfPreview = null, invoicePdfStatus = "", invoicePdfBusy = false;
+const preciseQty = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
+function invoicePdfPanel() {
+  if ((!conferenceDraft && conferenceMode !== "invoice") || conferenceBlockReason(conferenceDraft) || conferenceLocked()) return "";
+  const preview = invoicePdfPreview;
+  return `<section class="conference-invoices invoice-pdf-panel" aria-label="Ler PDF de nota fiscal">
+    <label class="stock-file-action native-upload">${stockFileLabel("pdf", "Carregar PDF da nota", "Transferência de mercadorias · CATE687")}
+      <input id="invoice-pdf-file" type="file" aria-label="Carregar PDF da nota" accept="application/pdf,.pdf" onchange="readInvoicePdf(this)" ${invoicePdfBusy ? "disabled" : ""}></label>
+    <p id="invoice-pdf-status" role="status">${esc(invoicePdfStatus)}</p>
+    ${preview ? `<div id="invoice-pdf-preview"><strong>NF ${esc(preview.reference)} · ${preview.pages} página(s) · ${preview.lineCount} linhas · ${preview.items.length} códigos</strong>
+      <p>Emissão da nota ${time(preview.issuedAt)} · Controle ${esc(preview.control)}</p>
+      ${!conferenceDraft ? `<div class="formgrid"><label>Data de recebimento<input id="invoice-pdf-day" type="date" value="${day()}" max="${day()}"></label>
+        <label>Identificador da conferência<input id="invoice-pdf-event" value="nf-${esc(preview.reference)}" maxlength="40"></label></div>` : ""}
+      <details><summary>Revisar materiais e quantidades declaradas</summary><ul class="invoice-pdf-items">
+      ${preview.items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.name)}</strong>
+        <small>${preciseQty.format(item.quantity)} ${esc(item.unit)}${item.lines.length > 1 ? ` · ${item.lines.map(({ quantity }) => preciseQty.format(quantity)).join(" + ")} na nota` : ""}${map.has(item.code) ? "" : " · Código ainda sem cadastro"}</small></li>`).join("")}</ul></details>
+      <div class="actions"><button type="button" class="btn primary" onclick="applyInvoicePdf()">${conferenceDraft ? "Incluir nota na conferência" : "Abrir checklist desta nota"}</button>
+      <button type="button" class="btn" onclick="clearInvoicePdf()">Cancelar prévia</button></div></div>` : ""}
+  </section>`;
+}
+function setInvoicePdfStatus(message) {
+  invoicePdfStatus = message;
+  if ($("invoice-pdf-status")) $("invoice-pdf-status").textContent = message;
+}
+function clearInvoicePdf() {
+  invoicePdfPreview = null;
+  invoicePdfStatus = "";
+  render();
+}
+async function readInvoicePdf(input) {
+  const file = input.files[0];
+  if (!file || invoicePdfBusy || conferenceLocked()) return;
+  const origin = conferenceDraft;
+  invoicePdfBusy = true;
+  setInvoicePdfStatus("Conferindo todas as páginas e quantidades da nota…");
+  try {
+    const response = await hsbFetch("/api/transfer-note-pdf", {
+      method: "POST", headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file, signal: AbortSignal.timeout(30000),
+    });
+    const note = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(note.message || "Não foi possível ler a nota.");
+    if (current !== "conference" || origin !== conferenceDraft) return;
+    invoicePdfPreview = { ...note, filename: file.name };
+    const seen = activeReceipts().find((row) => row.invoiceLines?.some((line) => line.pdf?.digest === note.digest || line.number === note.reference));
+    setInvoicePdfStatus(seen ? `Esta NF aparece na manobra ${seen.event || "principal"} de ${br(seen.day)}. Revise o histórico para evitar crédito duplicado.` :
+      "Prévia pronta. Confira as linhas do documento para abrir a checklist.");
+  } catch (error) {
+    setInvoicePdfStatus(error.message);
+  } finally {
+    invoicePdfBusy = false;
+    input.value = "";
+    if (current === "conference" && origin === conferenceDraft) render();
+  }
+}
+function applyInvoicePdf() {
+  const note = invoicePdfPreview;
+  if (!note || conferenceLocked() || conferenceBlockReason(conferenceDraft)) return;
+  const date = conferenceDraft?.date || $("invoice-pdf-day")?.value;
+  const event = conferenceDraft ? conferenceEvent(conferenceDraft) : $("invoice-pdf-event")?.value.trim();
+  if (!validDay(date) || !/^[A-Za-z0-9_-]{1,40}$/.test(event || "") || receiptBeforeReset(date) ||
+      draftWasRegistered(date, event) || (!conferenceDraft && conferenceDrafts.some((row) => row.day === date && row.event === event)))
+    return setInvoicePdfStatus("Escolha uma data válida e um identificador livre para a conferência.");
+  if (conferenceDraft?.notes?.includes(note.reference)) return setInvoicePdfStatus(`A NF ${note.reference} já está nesta checklist.`);
+  const mode = !conferenceDraft || conferenceDraft.mode === "invoice" ? "invoice" : "mixed";
+  const draft = conferenceDraft ? structuredClone(conferenceDraft) : { date, event, file: note.filename, notes: [], recs: [] };
+  const existing = new Map(draft.recs.map((row) => [row.code, row]));
+  const counted = note.items.filter((item) => {
+    const row = existing.get(item.code);
+    return row && !row.invoiceLines?.length && row.confirmed !== null;
+  });
+  if (counted.length && !confirm(`Vincular à NF as quantidades já conferidas de ${counted.length} materiais do espelho?`)) return;
+  draft.mode = mode;
+  const notes = [...(draft.notes ?? []), note.reference];
+  if (!validConferenceNotes(notes)) return setInvoicePdfStatus("A referência da nota está inválida ou a conferência atingiu o limite de notas.");
+  draft.notes = notes;
+  for (const item of note.items) {
+    const row = existing.get(item.code);
+    const catalog = map.get(item.code);
+    const target = row ?? { day: date, event, file: draft.file, code: item.code, name: catalog?.name || item.name, segment: catalog?.segment || "",
+      unit: item.unit, saldo: null, loaded: null, location: "", ofr: "", index: "", conference: true, ...(mode === "mixed" && { invoiceOnly: true }) };
+    const previousLines = target.invoiceLines ?? [];
+    target.invoiceLines = [...previousLines, { number: note.reference, expected: item.quantity,
+      confirmed: row && !previousLines.length ? row.confirmed : null,
+      pdf: { digest: note.digest, control: note.control, issuedAt: note.issuedAt, lines: item.lines } }];
+    target.confirmed = invoiceReceived(target.invoiceLines);
+    if (mode === "invoice" || target.invoiceOnly) target.requested = invoiceSum(target.invoiceLines, "expected");
+    if (!validReceiptInvoices(target, mode, new Set(notes))) return setInvoicePdfStatus(`Não foi possível combinar a nota com o código ${item.code}. Confira as quantidades.`);
+    if (!row) draft.recs.push(target);
+  }
+  if (draft.recs.length > 10000) return setInvoicePdfStatus("A checklist excederia 10 mil materiais.");
+  conferenceDraft = conferenceDraft ? Object.assign(conferenceDraft, draft) : draft;
+  receiptEvent = event;
+  conferenceMode = mode;
+  conferenceInvoiceFilter = note.reference;
+  conferenceStatusFilter = conferenceFilter = "todos";
+  conferenceQuery = "";
+  invoicePdfPreview = null;
+  invoicePdfStatus = "";
+  conferenceStore();
+  conferenceMessage(`NF ${note.reference} incluída. Confira o que chegou em cada código.`);
+  render();
+}
 function setConferenceMode(mode) {
   if (conferenceDraft || conferenceLocked() || !Object.hasOwn(receivingModes, mode)) return;
   conferenceMode = mode;
+  invoicePdfPreview = null;
+  invoicePdfStatus = "";
   render();
 }
 function startInvoiceConference(event) {
@@ -2149,11 +2261,13 @@ function exportConferenceInvoices() {
   const rows = report.notes.flatMap((number) => {
     const items = report.recs.flatMap((row) => (row.invoiceLines ?? []).filter((line) => line.number === number)
       .map((line) => [number, row.code, row.name, line.expected, line.confirmed,
-        Number((line.confirmed - line.expected).toFixed(6)), line.confirmed < line.expected ? "Falta" : line.confirmed > line.expected ? "Sobra" : "Conferido"]));
-    return items.length ? items : [[number, null, null, null, null, null, "Sem item vinculado"]];
+        Number((line.confirmed - line.expected).toFixed(6)), line.confirmed < line.expected ? "Falta" : line.confirmed > line.expected ? "Sobra" : "Conferido",
+        line.pdf?.control, line.pdf ? time(line.pdf.issuedAt) : null,
+        line.pdf?.lines.map(({ page, quantity }) => `Pág. ${page}: ${preciseQty.format(quantity)}`).join(" · ")]));
+    return items.length ? items : [[number, null, null, null, null, null, "Sem item vinculado", null, null, null]];
   });
-  writeXlsx([{ name: "Conferência por NF", headers: ["Nota fiscal", "Código", "Descrição", "Declarado", "Recebido", "Diferença", "Situação"],
-    rows, widths: [24, 15, 55, 16, 16, 16, 24], statusColumn: 6 }], `Cyara_Notas_${report.date}_${report.event}`);
+  writeXlsx([{ name: "Conferência por NF", headers: ["Nota fiscal", "Código", "Descrição", "Declarado", "Recebido", "Diferença", "Situação", "Controle do PDF", "Emissão da NF", "Linhas no PDF"],
+    rows, widths: [24, 15, 55, 16, 16, 16, 24, 18, 25, 38], statusColumn: 6 }], `Cyara_Notas_${report.date}_${report.event}`);
 }
 let retainedConferenceWorkbook = null;
 function keepConferenceWorkbook(draft, file) {
@@ -2424,6 +2538,7 @@ function conferenceView() {
       </section>` : ""}
       ${stockPdfPanel(true)}
     </div>
+    ${invoicePdfPanel()}
     ${archiveNotice ? `<strong>${title}</strong><button type="button" class="btn" onclick="closeConsultedMirror()">Fechar consulta</button>` : ""}
     <p id="conference-status" role="status" aria-live="polite">${esc(archiveNotice || conferenceStatus)}</p>
     ${conferenceFinishPending ? `<p>Envio em verificação · ${br(conferenceFinishPending.day)} · ${esc(conferenceFinishPending.event)}</p>
@@ -3824,7 +3939,7 @@ function substituteSheet(rows, name = "Substitutos críticos") {
     freezeCode: true,
     widths: [15, 46, 15, 15, 46, 20, 29, 40, 18, 16, 22, 21, 18, 16, 22, 20],
     rows: rows.flatMap((x) => itemSubstitutes(x.code).entries.map(({ code, kind, item, system, physical }) => [
-      x.code, x.name, code, item?.p12, item?.name || "Código sem cadastro", item?.segment, substituteKinds[kind],
+      x.code, x.name, code, item?.p12, item?.name || "Código sem cadastro", stockPresentation(item), substituteKinds[kind],
       system > 0 ? substituteRisk({ official: kind === "official", other: kind !== "official" }) : system === null ? "Sem saldo informado" : "",
       system, item?.sd, item?.st ? time(item.st) : null, item?.source, physical, physical === null ? null : item?.fd,
       physical !== null && item?.ft ? time(item.ft) : null, physical === null ? null : item?.fsource,
@@ -3837,10 +3952,11 @@ function displayStockPdfPreview(result) {
   const confirmButton = $("stock-pdf-confirm");
   const details = $("stock-pdf-codes");
   output.textContent = `${br(result.date)} · ${result.pages} páginas conferidas · ${result.items} saldos no PDF. ${result.changed} terão novo valor, ${result.preserved ?? 0} saldos de códigos ausentes serão mantidos e ${result.newCodes} códigos serão incluídos.` +
+    (result.reportedAt ? ` Emitido em ${time(result.reportedAt)}.` : "") +
     (result.officialCatalogRestored ? ` O cadastro SLO recuperará também ${result.officialCatalogRestored} códigos sem saldo no PDF.` : "") +
     (result.already ? " Este exato PDF já foi gravado." :
-      result.date !== day() ? " Para gravar, selecione o PDF de hoje." :
-      result.replacement ? (result.canReplace ? " Correção de hoje: a versão anterior ficará no backup." :
+      result.dateRestriction ? ` ${result.dateRestriction}` :
+      result.replacement ? (result.canReplace ? " Correção desta data: a versão anterior ficará no backup." :
         " Sua conta precisa da permissão de restaurar backups para corrigir a importação.") : "") +
     (result.incomplete.length ? " Há códigos sem descrição. Corrija o relatório antes de gravar." : "");
   const changes = $("stock-pdf-changes");
@@ -3858,7 +3974,7 @@ function displayStockPdfPreview(result) {
     return item;
   }));
   details.hidden = !result.newCodes;
-  confirmButton.hidden = stockPdfBusy || result.already || result.date !== day() ||
+  confirmButton.hidden = stockPdfBusy || result.already || Boolean(result.dateRestriction) ||
     (result.replacement && !result.canReplace) || result.incomplete.length > 0;
   confirmButton.textContent = result.replacement ? "Confirmar correção" : "Confirmar saldo sistêmico";
 }
@@ -3866,7 +3982,7 @@ async function checkStockPdf(file, apply = false) {
   const output = $("stock-pdf-status");
   if (!file || !output || stockPdfBusy) return;
   if (apply && (!stockPdfSelection || !confirm(
-    (stockPdfSelection.replacement ? "Substituir a posição sistêmica de hoje? " : "Registrar a posição sistêmica de hoje? ") +
+    `${stockPdfSelection.replacement ? "Substituir" : "Registrar"} a posição sistêmica de ${br(stockPdfSelection.date)}? ` +
     (stockPdfSelection.newCodes ? `O cadastro receberá ${stockPdfSelection.newCodes} novos códigos. ` : "") +
     "Os saldos dos códigos ausentes no PDF e o físico dos itens existentes serão preservados.",
   ))) return;
@@ -3926,6 +4042,83 @@ function stockPdfPanel(compact = false) {
     <button type="button" id="stock-pdf-retry" class="btn" hidden>Revisar o mesmo PDF</button>
     <button type="button" id="stock-pdf-confirm" class="btn primary" hidden onclick="checkStockPdf(stockPdfSelection?.file,true)">Confirmar saldo sistêmico</button></section>`;
 }
+let pdfRelatedReport = null, pdfRelatedSearch = "", pdfRelatedFilter = "all", pdfRelatedPage = 1, pdfRelatedBusy = false, pdfRelatedStatus = "";
+function pdfRelatedRows() {
+  const search = norm(pdfRelatedSearch.trim());
+  return (pdfRelatedReport?.items ?? []).filter((row) => {
+    const related = itemSubstitutes(row.code);
+    return (!search || [row.code, row.name, map.get(row.code)?.name, ...related.entries.map((entry) => entry.code)].some((text) => norm(text).includes(search))) &&
+      (pdfRelatedFilter !== "cd" || related.official > 0) && (pdfRelatedFilter !== "mapped" || related.entries.length > 0) &&
+      (pdfRelatedFilter !== "unmapped" || related.entries.length === 0);
+  });
+}
+function pdfRelatedResults() {
+  if (!pdfRelatedReport) return "";
+  const rows = pdfRelatedRows(), pageSize = 25;
+  return `<p role="status">${rows.length} códigos neste filtro · Página ${pdfRelatedPage} de ${Math.max(1, Math.ceil(rows.length / pageSize))}</p>
+    <ul class="pdf-related-results">${rows.slice((pdfRelatedPage - 1) * pageSize, pdfRelatedPage * pageSize).map((row) => {
+      const item = map.get(row.code);
+      return `<li><strong>${esc(row.code)} · ${esc(item?.name || row.name || "Material sem descrição")}</strong>
+        <small>Saldo no arquivo ${preciseQty.format(row.balance)}${row.unit ? " · " + esc(row.unit) : ""}</small>
+        <small>Sistêmico no Cyara ${esc(item?.s == null ? "Sem saldo" : preciseQty.format(item.s))}${!item ? " · Código sem cadastro" : ""}</small>
+        ${substituteRiskTag(row.code)}${subsHtml(row, { showEmpty: true })}</li>`;
+    }).join("")}</ul>
+    <div class="actions"><button type="button" class="btn" onclick="changePdfRelatedPage(-1)" ${pdfRelatedPage === 1 ? "disabled" : ""}>Anterior</button>
+      <button type="button" class="btn" onclick="changePdfRelatedPage(1)" ${pdfRelatedPage * pageSize >= rows.length ? "disabled" : ""}>Próxima</button></div>`;
+}
+function changePdfRelatedPage(offset) {
+  pdfRelatedPage = Math.max(1, pdfRelatedPage + offset);
+  $("pdf-related-results").innerHTML = pdfRelatedResults();
+}
+async function readPdfRelated(input) {
+  const file = input.files[0];
+  if (!file || pdfRelatedBusy) return;
+  pdfRelatedBusy = true;
+  pdfRelatedStatus = "Consultando todos os códigos do PDF…";
+  $("pdf-related-status").textContent = pdfRelatedStatus;
+  try {
+    const response = await hsbFetch("/api/stock-pdf?purpose=lookup", { method: "POST",
+      headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file, signal: AbortSignal.timeout(45000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(result.message || "Não foi possível consultar o PDF.");
+    if (dirty || failed) throw Error("Aguarde a sincronização do estoque e consulte novamente.");
+    await reloadOperationalState();
+    index();
+    pdfRelatedReport = result;
+    pdfRelatedSearch = "";
+    pdfRelatedFilter = "all";
+    pdfRelatedPage = 1;
+    const matched = result.items.filter((row) => itemSubstitutes(row.code).entries.length).length;
+    pdfRelatedStatus = `${result.pages} páginas · ${result.items.length} códigos · ${matched} com vínculo no catálogo. Saldos consultados no Cyara agora.`;
+  } catch (error) {
+    pdfRelatedStatus = error.message;
+  } finally {
+    pdfRelatedBusy = false;
+    input.value = "";
+    if (current === "reports") render();
+  }
+}
+function exportPdfRelated() {
+  const rows = pdfRelatedRows();
+  const summary = { name: "Materiais do PDF", headers: ["Código", "Descrição", "Saldo no PDF", "Data do PDF", "Sistêmico atual", "Vínculos", "Situação no CD"],
+    rows: rows.map((row) => {
+      const related = itemSubstitutes(row.code);
+      return [row.code, row.name, row.balance, pdfRelatedReport.date, map.get(row.code)?.s, related.entries.length, substituteRisk(related)];
+    }) };
+  writeXlsx([summary, substituteSheet(rows, "Similares e substitutos")], "Cyara_Substitutos_PDF_" + pdfRelatedReport.date);
+}
+function pdfRelatedPanel() {
+  return `<section class="panel pdf-related-panel"><h2>Consultar substitutos pelo PDF</h2><p>Use uma lista de materiais para consultar os vínculos do catálogo e os saldos atuais por código.</p>
+    <label class="stock-file-action native-upload">${stockFileLabel("pdf", "Carregar lista de materiais", "PDF · Consulta ao catálogo")}
+      <input id="pdf-related-file" type="file" aria-label="Carregar lista de materiais" accept="application/pdf,.pdf" onchange="readPdfRelated(this)" ${pdfRelatedBusy ? "disabled" : ""}></label>
+    <p id="pdf-related-status" role="status">${esc(pdfRelatedStatus)}</p>
+    ${pdfRelatedReport ? `<div class="toolbar"><input type="search" aria-label="Pesquisar materiais da lista" placeholder="Código ou descrição" value="${esc(pdfRelatedSearch)}" oninput="pdfRelatedSearch=this.value;pdfRelatedPage=1;changePdfRelatedPage(0)">
+      <select aria-label="Filtrar materiais da lista" onchange="pdfRelatedFilter=this.value;pdfRelatedPage=1;changePdfRelatedPage(0)">
+        ${[["all", "Todos"], ["mapped", "Com similares ou substitutos"], ["cd", "Possível bloqueio no CD"], ["unmapped", "Sem vínculos"]].map(([value, label]) =>
+          `<option value="${value}" ${value === pdfRelatedFilter ? "selected" : ""}>${label}</option>`).join("")}</select>
+      <button class="btn" type="button" onclick="exportPdfRelated()">Exportar consulta</button></div>
+      <div id="pdf-related-results">${pdfRelatedResults()}</div>` : ""}</section>`;
+}
 function reportsView(rows) {
   const critical = rows.filter((row) => row.critical).length;
   const excess = rows.filter((row) => row.excess > 0).length;
@@ -3937,7 +4130,7 @@ function reportsView(rows) {
   ];
   return heading("Relatórios", "Relatórios Excel", "Escolha o arquivo que você precisa.",
     hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : "") +
-    stockPdfPanel() + '<div class="two report-options">' +
+    stockPdfPanel() + pdfRelatedPanel() + '<div class="two report-options">' +
     reports.map(([title, detail, action, label]) =>
       `<section class="panel"><h2>${title}</h2><p>${detail}</p>
       <button type="button" class="btn" onclick="${action}">${label}</button></section>`).join("") +

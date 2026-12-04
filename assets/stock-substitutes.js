@@ -7,6 +7,8 @@ export const substituteKinds = Object.freeze({
 
 const isCode = (code) => typeof code === "string" && /^\d+$/.test(code) && Number(code) > 0;
 const values = (item, key) => Array.isArray(item[key]) ? item[key] : [];
+const familyKey = (item) => item?.group === "RELATÓRIO SLO" ? "" : item?.family;
+export const stockPresentation = (item) => item?.segment || (item?.group === "RELATÓRIO SLO" ? item.family : "") || "";
 
 export function indexStockSubstitutes(items) {
   const byCode = new Map(items.map((item) => [item.code, item]));
@@ -14,10 +16,11 @@ export function indexStockSubstitutes(items) {
   const families = new Map();
   for (const item of items) {
     if (!isCode(item.code)) continue;
-    if (item.family) {
-      const members = families.get(item.family) ?? [];
+    const family = familyKey(item);
+    if (family) {
+      const members = families.get(family) ?? [];
       members.push(item.code);
-      families.set(item.family, members);
+      families.set(family, members);
     }
     for (const code of [...new Set([...values(item, "subs"), ...values(item, "extra")])]) {
       if (!isCode(code) || code === item.code) continue;
@@ -32,7 +35,7 @@ export function indexStockSubstitutes(items) {
     const primary = byCode.get(code);
     const relations = new Map();
     for (const [kind, codes] of [["official", values(primary ?? {}, "subs")], ["mapped", values(primary ?? {}, "extra")],
-      ["reverse", reverse.get(code) ?? []], ["family", [...values(primary ?? {}, "members"), ...(families.get(primary?.family) ?? [])]]]) {
+      ["reverse", reverse.get(code) ?? []], ["family", [...values(primary ?? {}, "members"), ...(families.get(familyKey(primary)) ?? [])]]]) {
       for (const candidate of codes) {
         if (isCode(candidate) && candidate !== code && !relations.has(candidate)) relations.set(candidate, kind);
       }
