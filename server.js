@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { officialSloCatalog, validBackup, validCalendarDate } from "./validate.js";
-import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay,
+import { planReceipts, receiptIdentity, receiptKey, receiptResetAt, receiptResetDay, physicalCountDay, invoiceQuantity, invoiceReceived,
   validReceivingMode, validConferenceNotes, validReceiptInvoices, attentionSourceKey, validAttentionSources,
   hasReceiptShortfall, stocktakeClosingDifference } from "./public/receipt-rules.js";
 import { readStockPdf } from "./stock-pdf.js";
@@ -58,6 +58,17 @@ CREATE TABLE IF NOT EXISTS conference_workbook_grants (
     ON UPDATE CASCADE ON DELETE CASCADE,
   FOREIGN KEY(source,digest) REFERENCES conference_workbooks(owner,digest)
 );
+CREATE TABLE IF NOT EXISTS conference_global (
+  id TEXT PRIMARY KEY, day TEXT NOT NULL, event TEXT NOT NULL, prepared_by TEXT NOT NULL,
+  activated_at TEXT NOT NULL, actor TEXT NOT NULL, closed_at TEXT, revision INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS conference_global_active ON conference_global((1)) WHERE closed_at IS NULL;
+CREATE TABLE IF NOT EXISTS conference_global_edits (
+  session_id TEXT NOT NULL REFERENCES conference_global(id), key TEXT NOT NULL, actor_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL, code TEXT NOT NULL, note TEXT, confirmed REAL, at TEXT NOT NULL, actor TEXT NOT NULL,
+  PRIMARY KEY(session_id,actor_id,key)
+);
+CREATE INDEX IF NOT EXISTS conference_global_edits_session ON conference_global_edits(session_id,at);
 CREATE UNIQUE INDEX IF NOT EXISTS conference_drafts_assigned ON conference_drafts(day,event)
   WHERE json_type(body,'$.handoff')='object';
 CREATE INDEX IF NOT EXISTS conference_workbooks_digest ON conference_workbooks(digest, published);`);
@@ -335,6 +346,7 @@ app.get("/health", (_, res) =>
     recoveryVersion: 1,
     receivingHandoffVersion: 1,
     hospitalDocumentsVersion: 2,
+    globalConferenceVersion: 1,
     conferenceWorkbookVersion: 1,
     stocktakeVersion: 5,
     stocktakePhotoSearchVersion: 1,
@@ -365,6 +377,19 @@ const auth = installAuth(app, db, {
     ) && existsSync(adminSeedPath)
       ? JSON.parse(readFileSync(adminSeedPath, "utf8"))
       : undefined,
+});
+const adminConferenceTools = new Map([
+  ["GET", new Set(["state", "revision", "attention", "conference-drafts", "conference-global"])],
+  ["POST", new Set(["conference-drafts", "conference-workbooks", "transfer-note-pdf", "conference-finish", "conference-global/lines"])],
+]);
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/admin/prep/")) return next();
+  if (!requireStocktakeAdmin(req, res)) return;
+  const tail = req.path.slice("/api/admin/prep/".length);
+  if (!adminConferenceTools.get(req.method)?.has(tail) && !(req.method === "GET" && /^conference-workbooks\/[a-f0-9]{64}$/.test(tail)))
+    return res.sendStatus(404);
+  req.url = "/api/" + req.url.slice("/api/admin/prep/".length);
+  next();
 });
 app.get("/app", (_, res) => res.sendFile(join(root, "app.html")));
 app.get("/api/state", (req, res) => {
@@ -864,8 +889,10 @@ app.post("/api/admin/stocktakes/:id", express.json({ limit: "4kb" }), (req, res)
   }
 });
 const workbookDigest = /^[a-f0-9]{64}$/;
+const globalOwner = "cyara-global";
 const assignedDraft = db.prepare(`SELECT owner FROM conference_drafts
-  WHERE day=? AND event=? AND json_type(body,'$.handoff')='object'`);
+  WHERE day=? AND event=? AND (json_type(body,'$.handoff')='object' OR owner='cyara-global')`);
+const activeGlobal = db.prepare("SELECT * FROM conference_global WHERE closed_at IS NULL");
 const workbookOwner = db.prepare("SELECT owner FROM conference_workbooks WHERE owner=? AND digest=?");
 const workbookGrant = db.prepare("SELECT source AS owner FROM conference_workbook_grants WHERE owner=? AND day=? AND event=? AND digest=?");
 app.post("/api/conference-workbooks", draftGuard,
@@ -982,6 +1009,123 @@ function writeConferenceDraft(req, owner, day, event, version, body, updatedAt) 
 const finishRecord = db.prepare("SELECT fingerprint,result FROM conference_finishes WHERE owner=? AND key=?");
 const saveFinishRecord = db.prepare("INSERT INTO conference_finishes VALUES (?,?,?,?)");
 const savedConferenceDraft = db.prepare("SELECT version,body FROM conference_drafts WHERE owner=? AND day=? AND event=?");
+const globalProgress = db.prepare(`SELECT version, updated_at AS updatedAt, json_extract(body,'$.file') AS file,
+  json_extract(body,'$.total') AS total, json_extract(body,'$.done') AS done,
+  json_array_length(body,'$.notes') AS notes FROM conference_drafts WHERE owner=? AND day=? AND event=?`);
+function globalSummary(active) {
+  if (!active) return null;
+  return { id: active.id, day: active.day, event: active.event, activatedAt: active.activated_at, activatedBy: active.actor,
+    ...globalProgress.get(globalOwner, active.day, active.event) };
+}
+app.get("/api/conference-global", (req, res) => {
+  if (!auth.requirePermission(req, res, "inventory.read")) return;
+  const active = activeGlobal.get();
+  const summary = globalSummary(active);
+  if (!summary || req.query.summary === "1") return res.json({ active: summary });
+  if (summary.id === req.query.id && String(summary.version) === req.query.version) return res.status(204).end();
+  const row = savedConferenceDraft.get(globalOwner, active.day, active.event);
+  return res.json({ active: summary, draft: JSON.parse(row.body) });
+});
+app.get("/api/admin/conference-global", (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  res.json({ active: globalSummary(activeGlobal.get()) });
+});
+app.post("/api/admin/conference-global", express.json({ limit: "4kb" }), (req, res) => {
+  if (!requireStocktakeAdmin(req, res)) return;
+  const { day, event, version } = req.body ?? {};
+  if (!validCalendarDate(day) || day > saoPauloDay() || typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) ||
+      !Number.isSafeInteger(version) || version < 1)
+    return res.status(422).json({ message: "Salve o espelho e as notas antes de ativar a manobra." });
+  const owner = draftOwner(req);
+  const fail = (status, message) => { throw Object.assign(Error(message), { status }); };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    auth.assertAdmin(req);
+    const active = activeGlobal.get();
+    if (active) {
+      if (active.day !== day || active.event !== event || active.prepared_by !== owner)
+        fail(409, "Já há uma manobra global ativa. Finalize a anterior para ativar outra.");
+      const summary = globalSummary(active);
+      db.exec("COMMIT");
+      return res.json({ active: summary });
+    }
+    if (registeredConference.get(day, event)) fail(409, "Essa manobra já foi concluída.");
+    const draft = savedConferenceDraft.get(owner, day, event);
+    if (!draft || draft.version !== version) fail(409, "A preparação mudou. Retome a versão salva antes de ativar.");
+    const assigned = assignedDraft.get(day, event);
+    if (assigned && assigned.owner !== owner) fail(409, "Esta manobra já está atribuída a outra conta.");
+    const data = JSON.parse(draft.body);
+    if (!data.recs.length) fail(422, "Inclua os materiais da manobra antes de ativar.");
+    if (data.mode !== "invoice" && data.recs.some((row) => !row.invoiceOnly && !row.workbook))
+      fail(422, "O espelho original ainda não foi guardado. Reabra o arquivo antes de ativar.");
+    const addGrant = db.prepare("INSERT OR IGNORE INTO conference_workbook_grants VALUES (?,?,?,?,?)");
+    for (const digest of new Set(data.recs.map((row) => row.workbook).filter(Boolean))) {
+      const original = workbookOwner.get(owner, digest) ?? workbookGrant.get(owner, day, event, digest);
+      if (!original) fail(409, "Associe novamente o espelho original antes de ativar.");
+      addGrant.run(owner, day, event, digest, original.owner);
+    }
+    const at = new Date().toISOString();
+    const id = randomUUID();
+    db.prepare("UPDATE conference_drafts SET owner=?,version=version+1,updated_at=? WHERE owner=? AND day=? AND event=? AND version=?")
+      .run(globalOwner, at, owner, day, event, version);
+    db.prepare("INSERT INTO conference_global (id,day,event,prepared_by,activated_at,actor) VALUES (?,?,?,?,?,?)")
+      .run(id, day, event, owner, at, actorFor(req).nome);
+    const summary = globalSummary(activeGlobal.get());
+    db.exec("COMMIT");
+    res.json({ active: summary });
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
+  }
+});
+app.post("/api/conference-global/lines", draftGuard, express.json({ limit: "4kb" }), (req, res) => {
+  const { id, key, code, note = null, before, confirmed } = req.body ?? {};
+  const validQuantity = (value) => value === null || invoiceQuantity(value);
+  if (!req.user || typeof id !== "string" || !stocktakePhotoId.test(id) || typeof key !== "string" || !stocktakePhotoId.test(key) ||
+      typeof code !== "string" || !/^\d{1,8}$/.test(code) || (note !== null && (typeof note !== "string" || note.length > 36)) ||
+      !validQuantity(before) || !validQuantity(confirmed))
+    return res.status(422).json({ message: "Confira o código, a nota e a quantidade recebida." });
+  const actor = actorFor(req);
+  const fingerprint = createHash("sha256").update(JSON.stringify([code, note, before, confirmed])).digest("hex");
+  const fail = (status, message) => { throw Object.assign(Error(message), { status }); };
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!auth.allowed(req, "receipts.import") || !auth.allowed(req, "inventory.read")) fail(403, "Seu acesso não permite conferir manobras.");
+    const replay = db.prepare("SELECT fingerprint FROM conference_global_edits WHERE session_id=? AND actor_id=? AND key=?").get(id, actor.id, key);
+    if (replay) {
+      if (replay.fingerprint !== fingerprint) fail(409, "Este envio já foi usado para outra conferência.");
+      db.exec("COMMIT");
+      return res.json({ saved: true });
+    }
+    const active = activeGlobal.get();
+    if (active?.id !== id) fail(409, "A manobra global já foi concluída ou mudou. Atualize a checklist.");
+    const info = savedConferenceDraft.get(globalOwner, active.day, active.event);
+    const draft = JSON.parse(info.body);
+    const row = draft.recs.find((entry) => entry.code === code);
+    const line = note === null ? (row?.invoiceLines?.length ? null : row) : row?.invoiceLines?.find((entry) => entry.number === note);
+    if (!line) fail(422, "Esta linha ou nota não faz parte da manobra ativa.");
+    if (line.confirmed !== before && line.confirmed !== confirmed)
+      fail(409, "Outro colega já conferiu esta linha. Confira o valor atualizado antes de editar novamente.");
+    const at = new Date().toISOString();
+    if (line.confirmed !== confirmed) {
+      line.confirmed = confirmed;
+      if (note !== null) row.confirmed = invoiceReceived(row.invoiceLines);
+      if (!validReceiptInvoices(row, draft.mode || "mirror")) fail(422, "A soma das quantidades das notas está fora do limite aceito.");
+      draft.done = draft.recs.filter((entry) => entry.confirmed !== null).length;
+      (draft.lastEditors ??= {})[code + "|" + (note ?? "")] = { name: actor.nome, at };
+      db.prepare("UPDATE conference_drafts SET version=version+1, updated_at=?, body=? WHERE owner=? AND day=? AND event=?")
+        .run(at, JSON.stringify(draft), globalOwner, active.day, active.event);
+    }
+    db.prepare("INSERT INTO conference_global_edits VALUES (?,?,?,?,?,?,?,?,?)").run(id, key, actor.id, fingerprint, code, note, confirmed, at, actor.nome);
+    db.exec("COMMIT");
+    res.json({ saved: true });
+  } catch (error) {
+    db.exec("ROLLBACK");
+    if (!error.status) throw error;
+    res.status(error.status).json({ message: error.message });
+  }
+});
 app.get("/api/conference-colleagues", draftGuard, (req, res) => {
   if (!req.user) return res.status(403).json({ message: "Use uma conta da equipe para transferir uma checklist." });
   res.json({ users: auth.conferenceColleagues(req.user.id) });
@@ -1053,16 +1197,19 @@ function manualReceiptOverlap(audit, codes, day) {
     date === day && codes.has(row.code) && !reversals.has(id)).map(({ row }) => row.code))];
 }
 app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (req, res) => {
-  const { key, day, event, version, attentionReviewed = [], afterCounts = [] } = req.body ?? {};
+  const { key, day, event, version, attentionReviewed = [], afterCounts = [], globalId } = req.body ?? {};
   const validRefs = (rows) => Array.isArray(rows) && rows.length <= 10000 && rows.every((row) =>
     typeof row?.code === "string" && /^\d{1,8}$/.test(row.code) &&
     (row.at === null || (typeof row.at === "string" && Number.isFinite(Date.parse(row.at)))));
   if (typeof key !== "string" || !stocktakePhotoId.test(key) || typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
       typeof event !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(event) || !Number.isSafeInteger(version) || version < 1 ||
+      (globalId !== undefined && (typeof globalId !== "string" || !stocktakePhotoId.test(globalId))) ||
       !validRefs(attentionReviewed) || !validRefs(afterCounts))
     return res.status(422).json({ message: "Confira a referência e a versão da checklist." });
-  const owner = draftOwner(req);
-  const fingerprint = createHash("sha256").update(JSON.stringify([day, event, version, attentionReviewed, afterCounts])).digest("hex");
+  if (globalId && !requireStocktakeAdmin(req, res)) return;
+  if (req.originalUrl.startsWith("/api/admin/prep/") && !globalId) return res.sendStatus(403);
+  const owner = globalId ? globalOwner : draftOwner(req);
+  const fingerprint = createHash("sha256").update(JSON.stringify([day, event, version, attentionReviewed, afterCounts, ...(globalId ? [globalId] : [])])).digest("hex");
   const conflict = (message, codes) => Object.assign(Error(message), { status: 409, codes });
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -1076,6 +1223,9 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
       db.exec("COMMIT");
       return res.type("json").send(previous.result);
     }
+    const active = globalId && activeGlobal.get();
+    if (globalId && (active?.id !== globalId || active?.day !== day || active?.event !== event))
+      throw conflict("A manobra global já foi concluída ou mudou.");
     const current = one.get();
     const stock = JSON.parse(current.body);
     if (stock.receipts.some((row) => row.conference && row.day === day && (row.event || "principal") === event))
@@ -1125,6 +1275,7 @@ app.post("/api/conference-finish", draftGuard, express.json({ limit: "2mb" }), (
     }
     if (!update.run(JSON.stringify(next), updatedAt, current.rev).changes) throw conflict("O estoque mudou. Tente novamente.");
     db.prepare("DELETE FROM conference_drafts WHERE owner=? AND day=? AND event=?").run(owner, day, event);
+    if (globalId) db.prepare("UPDATE conference_global SET closed_at=?,revision=? WHERE id=?").run(updatedAt, current.rev + 1, globalId);
     auth.recordAuthor(req, current.rev + 1, updatedAt, "conference");
     const result = JSON.stringify({ day, event, revision: current.rev + 1, updatedAt, count: rows.length });
     saveFinishRecord.run(owner, key, fingerprint, result);

@@ -291,7 +291,7 @@ export function installAuth(app, db, { bootstrapHash, local, adminSeed }) {
     path: "/",
   };
   const adminScope = (req) =>
-    req.path.startsWith("/api/admin/") || req.path === "/admin/login";
+    req.originalUrl.startsWith("/api/admin/") || req.path === "/admin/login";
   const sessionKind = (req) => (adminScope(req) ? "admin" : "app");
   const cookieName = (req) => (adminScope(req) ? "cyara_admin" : "hsb");
   const tokenFor = (req) =>

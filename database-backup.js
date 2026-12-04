@@ -5,7 +5,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 
 const database = "supply.sqlite";
 const dataTables = ["users", "user_permissions", "pdf_catalog", "conference_drafts", "conference_workbooks",
-  "conference_finishes", "conference_handoffs", "conference_workbook_grants", "movement_requests", "stocktakes", "stocktake_photos",
+  "conference_finishes", "conference_handoffs", "conference_workbook_grants", "conference_global", "conference_global_edits", "movement_requests", "stocktakes", "stocktake_photos",
   "stocktake_reviews", "operation_authors"];
 
 export async function createDatabaseBackup(dataDirectory, destination) {
