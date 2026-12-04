@@ -222,7 +222,7 @@ function getRows() {
 function tags(x) {
   return `<span class="pill ${x.status === "Crítico" ? "red" : x.status === "Suficiente" ? "teal" : x.status === "Sem saldo" || x.status === "Sem meta" ? "gold" : ""}">${esc(x.status)}</span>`;
 }
-const { formatSubstituteBalance, indexStockSubstitutes, stockPresentation, substituteKinds, substituteRisk } = window.hsbSubstitutes;
+const { formatSubstituteBalance, indexStockSubstitutes, resupplyStatus, stockPresentation, substituteKinds, substituteRisk } = window.hsbSubstitutes;
 let substitutesSource, substitutesIndex;
 function itemSubstitutes(code) {
   if (substitutesSource !== state.items) {
@@ -638,6 +638,8 @@ function render() {
       ? dashboard(rows)
       : current === "reports"
         ? reportsView(rows)
+        : current === "resupply"
+          ? resupplyView()
         : current === "attention"
           ? attentionView()
         : current === "stocktake"
@@ -1382,7 +1384,7 @@ function attentionView() {
   const editing = list.find((entry) => entry.code === attentionCode);
   return `<section class="panel attention-panel">
     <h1>Observatório</h1><p>Acompanhe os materiais em Atenção e consulte os saldos dos similares e substitutos.</p>
-    <a class="btn operation-context-link" target="_top" href="${materialLink('module/reports', { relations: '1' })}">Consultar substitutos pelo PDF</a>
+    <a class="btn operation-context-link" target="_top" href="${materialLink('module/resupply', {})}">Abrir Resuprimentos</a>
     ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
       <button type="button" class="btn" onclick="navigate('attention')">Ver checklist completa</button></div>` : ""}
     ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
@@ -1607,7 +1609,9 @@ function visibleConferenceRows() {
       (conferenceFilter === "todos" ||
         conferenceCategory(r) === conferenceFilter) && matchesConferenceStatus(r) &&
       matchesConferenceDocument(r) &&
-      (!q || (q.startsWith("cod:") ? r.code === q.slice(4).trim() : norm(r.code + " " + r.name).includes(q))),
+      (!q || (q.startsWith("cod:") ? r.code === q.slice(4).trim() : q.startsWith("nf:") ?
+        r.invoiceLines?.some((line) => norm(line.number).includes(q.slice(3).trim())) :
+        norm([r.code, r.name, ...(r.invoiceLines ?? []).map((line) => line.number)].join(" ")).includes(q))),
   );
 }
 function conferenceSummary(done, readOnly) {
@@ -1636,7 +1640,7 @@ function conferenceRows() {
 <option value="pendentes" ${conferenceStatusFilter === "pendentes" ? "selected" : ""}>Só pendentes</option>
 <option value="faltas" ${conferenceStatusFilter === "faltas" ? "selected" : ""}>Só faltas</option>
 <option value="attention" ${conferenceStatusFilter === "attention" ? "selected" : ""}>Só itens de Atenção</option>
-</select></label><label>Buscar<input type="search" placeholder="Código ou descrição" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
+</select></label><label>Buscar<input type="search" aria-label="Buscar na checklist" placeholder="Código, descrição ou NF" value="${esc(conferenceQuery)}" oninput="conferenceQuery=this.value;conferenceRefresh(true)"></label>${conferenceInvoiceFilterControl()}</div><div class="conference-list">${rows.map((r) => `<article class="conference-row${index.has(r.code) ? " needs-attention" : ""}" data-conference-code="${esc(r.code)}"><div><span class="conference-item-status">${conferenceStatusLabel(r)}</span><strong>${esc(r.name)}</strong>${conferenceDraft.mode && conferenceDraft.mode !== "mirror" ? `<small>${conferenceSourceLabel(r)}</small>` : ""}<small>Código ${esc(r.code)} · Solicitado ${fmt(r.requested)} ${esc(r.unit || "")}</small><small>${esc(r.segment || "Sem segmento")}</small>${index.has(r.code) ? `<small class="row-attention">Atenção${index.get(r.code).note ? ": " + esc(index.get(r.code).note) : ""}</small>` : ""}${conferenceMaterialLinks(r.code)}</div>${conferenceRowInputs(r, readOnly)}</article>`).join("") || "<p>Nenhum item neste filtro.</p>"}</div><div class="conference-end">${readOnly ? "" : `<p>Ao finalizar, somente as quantidades recebidas são somadas ao saldo físico. Falta registra entrada zero e preserva saldos anteriores.</p><button class="btn primary" onclick="conferenceFinish()" ${conferenceSaving || !conferenceDraft.recs.length || done !== conferenceDraft.recs.length ? "disabled" : ""}>Finalizar conferência</button>`}</div>`;
 }
 function conferenceInvoiceOptions(notes, selected = "") {
   return notes.map((note) => `<option value="${esc(note)}" ${note === selected ? "selected" : ""}>NF ${esc(note)}</option>`).join("");
@@ -1689,6 +1693,7 @@ function conferenceRowInputs(row, readOnly) {
   const noteFilter = (conferenceDraft.notes ?? []).includes(conferenceInvoiceFilter) ? conferenceInvoiceFilter : "";
   const mismatch = conferenceInvoiceMismatch(row);
   const allocation = row.invoiceLines?.length ? `<p data-invoice-total>${conferenceInvoiceTotal(row)}</p>
+    ${row.priorMirrorConfirmation !== undefined ? `<p class="substitute-info">Já conferido com o espelho: ${fmt(row.priorMirrorConfirmation)}. Distribua esse total entre as notas conforme a entrega.</p>` : ""}
     <p data-invoice-mismatch class="attention-alert" ${mismatch ? "" : "hidden"}>${mismatch}</p>
     ${lines.map((line, index) => (!noteFilter || noteFilter === line.number) ? `<div class="invoice-line">
       <strong>NF ${esc(line.number)}</strong><div class="invoice-inline"><label>Declarado na NF<input aria-label="Declarado ${code} NF ${esc(line.number)}" type="number" inputmode="decimal" min="0" step="any" value="${line.expected}" ${verify} onchange="editConferenceInvoiceLine('${code}',${index},'expected',this.value)"></label>
@@ -1712,23 +1717,28 @@ function conferenceInvoiceMismatch(row) {
     `Espelho solicita ${fmt(row.requested)} · Notas declaram ${fmt(expected)}` : "";
 }
 let conferenceInvoiceMaterial = "";
-let invoicePdfPreview = null, invoicePdfStatus = "", invoicePdfBusy = false;
+let invoicePdfPreview = [], invoicePdfErrors = [], invoicePdfStatus = "", invoicePdfBusy = false;
 const preciseQty = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
 function invoicePdfPanel() {
   if ((!conferenceDraft && conferenceMode !== "invoice") || conferenceBlockReason(conferenceDraft) || conferenceLocked()) return "";
   const preview = invoicePdfPreview;
-  return `<section class="conference-invoices invoice-pdf-panel" aria-label="Ler PDF de nota fiscal">
-    <label class="stock-file-action native-upload">${stockFileLabel("pdf", "Carregar PDF da nota", "Transferência de mercadorias · CATE687")}
-      <input id="invoice-pdf-file" type="file" aria-label="Carregar PDF da nota" accept="application/pdf,.pdf" onchange="readInvoicePdf(this)" ${invoicePdfBusy ? "disabled" : ""}></label>
+  const codeCount = new Set(preview.flatMap((note) => note.items.map((item) => item.code))).size;
+  return `<section class="conference-invoices invoice-pdf-panel" aria-label="Ler PDFs de notas fiscais">
+    <label class="stock-file-action native-upload">${stockFileLabel("pdf", "Carregar PDFs das notas", "Selecione uma ou várias transferências CATE687")}
+      <input id="invoice-pdf-file" type="file" aria-label="Carregar PDFs das notas" multiple accept="application/pdf,.pdf" onchange="readInvoicePdf(this)" ${invoicePdfBusy ? "disabled" : ""}></label>
     <p id="invoice-pdf-status" role="status">${esc(invoicePdfStatus)}</p>
-    ${preview ? `<div id="invoice-pdf-preview"><strong>NF ${esc(preview.reference)} · ${preview.pages} página(s) · ${preview.lineCount} linhas · ${preview.items.length} códigos</strong>
-      <p>Emissão da nota ${time(preview.issuedAt)} · Controle ${esc(preview.control)}</p>
+    ${invoicePdfErrors.length ? `<ul class="invoice-pdf-items">${invoicePdfErrors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul>` : ""}
+    ${preview.length ? `<div id="invoice-pdf-preview"><strong>${preview.length} NF(s) selecionada(s) · ${codeCount} códigos na checklist</strong>
       ${!conferenceDraft ? `<div class="formgrid"><label>Data de recebimento<input id="invoice-pdf-day" type="date" value="${day()}" max="${day()}"></label>
-        <label>Identificador da conferência<input id="invoice-pdf-event" value="nf-${esc(preview.reference)}" maxlength="40"></label></div>` : ""}
-      <details><summary>Revisar materiais e quantidades declaradas</summary><ul class="invoice-pdf-items">
-      ${preview.items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.name)}</strong>
+        <label>Identificador da conferência<input id="invoice-pdf-event" value="nf-${esc(preview[0].reference)}" maxlength="40"></label></div>` : ""}
+      ${preview.map((note, index) => `<section class="invoice-pdf-document"><strong>NF ${esc(note.reference)} · ${note.pages} página(s) · ${note.lineCount} linhas · ${note.items.length} códigos</strong>
+      <p>Emissão da nota ${time(note.issuedAt)} · Controle ${esc(note.control)}</p>
+      ${note.seen ? `<p role="note">Esta NF aparece na manobra ${esc(note.seen.event || "principal")} de ${br(note.seen.day)}. Revise o histórico antes de incluir.</p>` : ""}
+      <details><summary>Revisar materiais e quantidades declaradas · NF ${esc(note.reference)}</summary><ul class="invoice-pdf-items">
+      ${note.items.map((item) => `<li><strong>${esc(item.code)} · ${esc(map.get(item.code)?.name || item.name)}</strong>
         <small>${preciseQty.format(item.quantity)} ${esc(item.unit)}${item.lines.length > 1 ? ` · ${item.lines.map(({ quantity }) => preciseQty.format(quantity)).join(" + ")} na nota` : ""}${map.has(item.code) ? "" : " · Código ainda sem cadastro"}</small></li>`).join("")}</ul></details>
-      <div class="actions"><button type="button" class="btn primary" onclick="applyInvoicePdf()">${conferenceDraft ? "Incluir nota na conferência" : "Abrir checklist desta nota"}</button>
+      <button type="button" class="btn" onclick="removeInvoicePdf(${index})">Remover NF ${esc(note.reference)} da prévia</button></section>`).join("")}
+      <div class="actions"><button type="button" class="btn primary" onclick="applyInvoicePdf()" ${invoicePdfBusy ? "disabled" : ""}>${conferenceDraft ? "Incluir notas na conferência" : "Abrir checklist das notas"}</button>
       <button type="button" class="btn" onclick="clearInvoicePdf()">Cancelar prévia</button></div></div>` : ""}
   </section>`;
 }
@@ -1737,29 +1747,42 @@ function setInvoicePdfStatus(message) {
   if ($("invoice-pdf-status")) $("invoice-pdf-status").textContent = message;
 }
 function clearInvoicePdf() {
-  invoicePdfPreview = null;
+  invoicePdfPreview = [];
+  invoicePdfErrors = [];
   invoicePdfStatus = "";
   render();
 }
+function removeInvoicePdf(index) {
+  invoicePdfPreview.splice(index, 1);
+  render();
+}
 async function readInvoicePdf(input) {
-  const file = input.files[0];
-  if (!file || invoicePdfBusy || conferenceLocked()) return;
+  const files = [...input.files];
+  if (!files.length || invoicePdfBusy || conferenceLocked()) return;
   const origin = conferenceDraft;
   invoicePdfBusy = true;
-  setInvoicePdfStatus("Conferindo todas as páginas e quantidades da nota…");
+  invoicePdfErrors = [];
   try {
-    const response = await hsbFetch("/api/transfer-note-pdf", {
-      method: "POST", headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file, signal: AbortSignal.timeout(30000),
-    });
-    const note = await response.json().catch(() => ({}));
-    if (!response.ok) throw Error(note.message || "Não foi possível ler a nota.");
-    if (current !== "conference" || origin !== conferenceDraft) return;
-    invoicePdfPreview = { ...note, filename: file.name };
-    const seen = activeReceipts().find((row) => row.invoiceLines?.some((line) => line.pdf?.digest === note.digest || line.number === note.reference));
-    setInvoicePdfStatus(seen ? `Esta NF aparece na manobra ${seen.event || "principal"} de ${br(seen.day)}. Revise o histórico para evitar crédito duplicado.` :
-      "Prévia pronta. Confira as linhas do documento para abrir a checklist.");
-  } catch (error) {
-    setInvoicePdfStatus(error.message);
+    for (const [index, file] of files.entries()) {
+      if (current !== "conference" || origin !== conferenceDraft) return;
+      setInvoicePdfStatus(`Conferindo PDF ${index + 1} de ${files.length}…`);
+      try {
+        const response = await hsbFetch("/api/transfer-note-pdf", {
+          method: "POST", headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file, signal: AbortSignal.timeout(30000),
+        });
+        const note = await response.json().catch(() => ({}));
+        if (!response.ok) throw Error(note.message || "Não foi possível ler a nota.");
+        if (current !== "conference" || origin !== conferenceDraft) return;
+        if (invoicePdfPreview.some((entry) => entry.reference === note.reference) || conferenceDraft?.notes?.includes(note.reference))
+          throw Error(`NF ${note.reference} já selecionada nesta conferência.`);
+        const seen = activeReceipts().find((row) => row.invoiceLines?.some((line) => line.pdf?.digest === note.digest || line.number === note.reference));
+        invoicePdfPreview.push({ ...note, filename: file.name, seen: seen ? { day: seen.day, event: seen.event } : null });
+      } catch (error) {
+        invoicePdfErrors.push(`${file.name} · ${error.message}`);
+      }
+    }
+    setInvoicePdfStatus(invoicePdfErrors.length ? `Confira os avisos. A checklist incluirá apenas as ${invoicePdfPreview.length} NFs listadas na prévia.` :
+      `${invoicePdfPreview.length} NF(s) na prévia. Você pode adicionar mais arquivos ou abrir a checklist.`);
   } finally {
     invoicePdfBusy = false;
     input.value = "";
@@ -1767,57 +1790,63 @@ async function readInvoicePdf(input) {
   }
 }
 function applyInvoicePdf() {
-  const note = invoicePdfPreview;
-  if (!note || conferenceLocked() || conferenceBlockReason(conferenceDraft)) return;
+  const selected = invoicePdfPreview;
+  if (!selected.length || invoicePdfBusy || conferenceLocked() || conferenceBlockReason(conferenceDraft)) return;
   const date = conferenceDraft?.date || $("invoice-pdf-day")?.value;
   const event = conferenceDraft ? conferenceEvent(conferenceDraft) : $("invoice-pdf-event")?.value.trim();
   if (!validDay(date) || !/^[A-Za-z0-9_-]{1,40}$/.test(event || "") || receiptBeforeReset(date) ||
       draftWasRegistered(date, event) || (!conferenceDraft && conferenceDrafts.some((row) => row.day === date && row.event === event)))
     return setInvoicePdfStatus("Escolha uma data válida e um identificador livre para a conferência.");
-  if (conferenceDraft?.notes?.includes(note.reference)) return setInvoicePdfStatus(`A NF ${note.reference} já está nesta checklist.`);
   const mode = !conferenceDraft || conferenceDraft.mode === "invoice" ? "invoice" : "mixed";
-  const draft = conferenceDraft ? structuredClone(conferenceDraft) : { date, event, file: note.filename, notes: [], recs: [] };
+  const draft = conferenceDraft ? structuredClone(conferenceDraft) : { date, event, file: selected.length === 1 ? selected[0].filename : "Conferência por notas fiscais", notes: [], recs: [] };
   const existing = new Map(draft.recs.map((row) => [row.code, row]));
-  const counted = note.items.filter((item) => {
-    const row = existing.get(item.code);
-    return row && !row.invoiceLines?.length && row.confirmed !== null;
-  });
-  if (counted.length && !confirm(`Vincular à NF as quantidades já conferidas de ${counted.length} materiais do espelho?`)) return;
+  const incidences = new Map();
+  for (const note of selected) for (const item of note.items) incidences.set(item.code, (incidences.get(item.code) ?? 0) + 1);
+  const counted = [...existing.values()].filter((row) => incidences.has(row.code) && !row.invoiceLines?.length && row.confirmed !== null);
+  if (counted.length && !confirm(`${counted.length} materiais já foram contados no espelho. Quando houver várias NFs para o mesmo código, confira a distribuição por nota. Incluir as notas?`)) return;
   draft.mode = mode;
-  const notes = [...(draft.notes ?? []), note.reference];
+  const notes = [...(draft.notes ?? []), ...selected.map((note) => note.reference)];
   if (!validConferenceNotes(notes)) return setInvoicePdfStatus("A referência da nota está inválida ou a conferência atingiu o limite de notas.");
   draft.notes = notes;
-  for (const item of note.items) {
+  const noteSet = new Set(notes);
+  for (const note of selected) for (const item of note.items) {
     const row = existing.get(item.code);
     const catalog = map.get(item.code);
     const target = row ?? { day: date, event, file: draft.file, code: item.code, name: catalog?.name || item.name, segment: catalog?.segment || "",
       unit: item.unit, saldo: null, loaded: null, location: "", ofr: "", index: "", conference: true, ...(mode === "mixed" && { invoiceOnly: true }) };
     const previousLines = target.invoiceLines ?? [];
+    const prior = row && !previousLines.length ? row.confirmed : null;
+    if (prior !== null && incidences.get(item.code) > 1) target.priorMirrorConfirmation = prior;
     target.invoiceLines = [...previousLines, { number: note.reference, expected: item.quantity,
-      confirmed: row && !previousLines.length ? row.confirmed : null,
+      confirmed: incidences.get(item.code) === 1 ? prior : null,
       pdf: { digest: note.digest, control: note.control, issuedAt: note.issuedAt, lines: item.lines } }];
     target.confirmed = invoiceReceived(target.invoiceLines);
     if (mode === "invoice" || target.invoiceOnly) target.requested = invoiceSum(target.invoiceLines, "expected");
-    if (!validReceiptInvoices(target, mode, new Set(notes))) return setInvoicePdfStatus(`Não foi possível combinar a nota com o código ${item.code}. Confira as quantidades.`);
-    if (!row) draft.recs.push(target);
+    if (!validReceiptInvoices(target, mode, noteSet)) return setInvoicePdfStatus(`Não foi possível combinar a nota com o código ${item.code}. Confira as quantidades.`);
+    if (!row) {
+      draft.recs.push(target);
+      existing.set(item.code, target);
+    }
   }
   if (draft.recs.length > 10000) return setInvoicePdfStatus("A checklist excederia 10 mil materiais.");
   conferenceDraft = conferenceDraft ? Object.assign(conferenceDraft, draft) : draft;
   receiptEvent = event;
   conferenceMode = mode;
-  conferenceInvoiceFilter = note.reference;
+  conferenceInvoiceFilter = "";
   conferenceStatusFilter = conferenceFilter = "todos";
   conferenceQuery = "";
-  invoicePdfPreview = null;
+  invoicePdfPreview = [];
+  invoicePdfErrors = [];
   invoicePdfStatus = "";
   conferenceStore();
-  conferenceMessage(`NF ${note.reference} incluída. Confira o que chegou em cada código.`);
+  conferenceMessage(`${selected.length} NF(s) incluída(s). Confira o que chegou em cada código e nota.`);
   render();
 }
 function setConferenceMode(mode) {
   if (conferenceDraft || conferenceLocked() || !Object.hasOwn(receivingModes, mode)) return;
   conferenceMode = mode;
-  invoicePdfPreview = null;
+  invoicePdfPreview = [];
+  invoicePdfErrors = [];
   invoicePdfStatus = "";
   render();
 }
@@ -4098,6 +4127,152 @@ async function readPdfRelated(input) {
     if (current === "reports") render();
   }
 }
+const resupplyLabels = { unknown: "Saldo sistêmico a confirmar", mismatch: "O PDF e o Cyara divergem sobre a falta", stock: "Já tem saldo sistêmico", physical: "O próprio item tem físico",
+  cd: "Possível bloqueio no CD", similar: "Similar ou substituto com saldo", "unknown-related": "Saldo de substituto a confirmar",
+  unmapped: "Sem vínculo no catálogo", zero: "Zerado nos vínculos cadastrados" };
+const resupplyKey = "cyara:resupply:" + (window.hsbBoot.account?.user?.id || "bootstrap");
+let resupplyReport = null, resupplyEntries = {}, resupplyFilter = "queue", resupplySearch = "", resupplyPage = 1;
+let resupplyBusy = false, resupplyFeedback = "";
+try {
+  const stored = JSON.parse(sessionStorage.getItem(resupplyKey) || "null");
+  if (Array.isArray(stored?.report?.items) && stored.report.items.length <= 15000) {
+    resupplyReport = stored.report;
+    resupplyEntries = stored.entries ?? {};
+  }
+} catch {}
+function storeResupply() {
+  try { sessionStorage.setItem(resupplyKey, JSON.stringify({ report: resupplyReport, entries: resupplyEntries })); }
+  catch { setResupplyFeedback("A lista ficou disponível nesta tela. Exporte o pedido antes de fechar a aba."); }
+}
+function setResupplyFeedback(message) {
+  resupplyFeedback = message;
+  if ($("resupply-feedback")) $("resupply-feedback").textContent = message;
+}
+function resupplyRows() {
+  return (resupplyReport?.items ?? []).map((source) => {
+    const item = map.get(source.code), related = itemSubstitutes(source.code);
+    const situation = resupplyStatus(item, related, source.balance);
+    const eligible = item?.s === 0 && source.balance === 0;
+    const evidence = JSON.stringify([item?.s, item?.st, item?.f, item?.ft,
+      related.entries.map((entry) => [entry.code, entry.kind, entry.system, entry.item?.st, entry.physical, entry.item?.ft])]);
+    return { ...source, name: item?.name || source.name, item, related, situation, eligible, evidence };
+  });
+}
+function changeResupplyPage(offset) {
+  resupplyPage = Math.max(1, resupplyPage + offset);
+  $("resupply-results").innerHTML = resupplyResults();
+}
+function resupplyResults() {
+  const all = resupplyRows(), query = norm(resupplySearch.trim());
+  const filtered = all.filter((row) => {
+    const picked = resupplyEntries[row.code]?.reviewed;
+    const included = resupplyFilter === "all" || (resupplyFilter === "queue" && row.eligible) ||
+      (resupplyFilter === "cd" && row.eligible && row.related.official > 0) ||
+      (resupplyFilter === "selected" && picked) || resupplyFilter === row.situation;
+    return included && (!query || norm([row.code, row.name, ...row.related.entries.map((entry) => entry.code)].join(" ")).includes(query));
+  });
+  const pageSize = 25;
+  return `<p role="status">${filtered.length} códigos neste filtro · Página ${resupplyPage} de ${Math.max(1, Math.ceil(filtered.length / pageSize))}</p>
+    <ul class="pdf-related-results">${filtered.slice((resupplyPage - 1) * pageSize, resupplyPage * pageSize).map((row) => {
+      const choice = resupplyEntries[row.code] ?? {};
+      const reviewed = choice.reviewed === row.evidence;
+      return `<li data-resupply-code="${esc(row.code)}"><strong>${esc(row.code)} · ${esc(row.name)}</strong>
+        <small>${row.unit ? esc(row.unit) + " · " : ""}Saldo no PDF ${preciseQty.format(row.balance)} · Sistêmico no Cyara ${row.item?.s == null ? "Sem saldo" : preciseQty.format(row.item.s)}</small>
+        <small class="${row.situation === "cd" ? "substitute-risk" : "substitute-info"}">${resupplyLabels[row.situation]}</small>
+        ${row.situation !== "cd" && row.eligible && row.related.official ? substituteRiskTag(row.code) : ""}
+        ${row.item?.f > 0 ? `<small>Físico do item ${preciseQty.format(row.item.f)}</small>` : ""}
+        ${subsHtml(row, { showEmpty: true })}
+        ${choice.reviewed && !reviewed ? `<small class="substitute-risk">O estoque mudou desde a revisão. Confira novamente.</small>
+          <button class="btn" type="button" onclick="editResupply('${esc(row.code)}','reviewed',false);changeResupplyPage(0)">Remover do pedido</button>` : ""}
+        ${row.eligible ? `<div class="resupply-form"><label>Quantidade a pedir<input type="number" inputmode="decimal" min="0" step="any" value="${esc(choice.quantity ?? "")}" oninput="editResupply('${esc(row.code)}','quantity',this.value)"></label>
+          <label>Observação <span class="muted">(opcional)</span><input maxlength="160" value="${esc(choice.note ?? "")}" oninput="editResupply('${esc(row.code)}','note',this.value)"></label>
+          <label class="attention-check"><input type="checkbox" ${reviewed ? "checked" : ""} onchange="editResupply('${esc(row.code)}','reviewed',this.checked)"> Revisado para pedir</label></div>` : ""}</li>`;
+    }).join("") || '<li>Nenhum código neste filtro.</li>'}</ul>
+    <div class="actions"><button type="button" class="btn" onclick="changeResupplyPage(-1)" ${resupplyPage === 1 ? "disabled" : ""}>Anterior</button>
+      <button type="button" class="btn" onclick="changeResupplyPage(1)" ${resupplyPage * pageSize >= filtered.length ? "disabled" : ""}>Próxima</button></div>`;
+}
+function editResupply(code, field, value) {
+  const choice = resupplyEntries[code] ??= {};
+  if (field === "reviewed") choice.reviewed = value ? resupplyRows().find((row) => row.code === code)?.evidence : null;
+  else choice[field] = value;
+  storeResupply();
+  if (field === "reviewed" && $("resupply-selected-count")) $("resupply-selected-count").textContent = Object.values(resupplyEntries).filter((row) => row.reviewed).length;
+}
+async function loadResupply(input) {
+  const file = input.files[0];
+  if (!file || resupplyBusy) return;
+  resupplyBusy = true;
+  input.disabled = true;
+  setResupplyFeedback("Lendo o PDF organizado e consultando os saldos…");
+  try {
+    const response = await hsbFetch("/api/stock-pdf?purpose=lookup", { method: "POST",
+      headers: { "Content-Type": "application/pdf", "X-HSB-Request": "1" }, body: file, signal: AbortSignal.timeout(45000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(result.message || "Não foi possível ler a lista de resuprimentos.");
+    if (current !== "resupply") return;
+    if (dirty || failed || operationalSaving) throw Error("Aguarde a sincronização do estoque e tente novamente.");
+    await reloadOperationalState();
+    index();
+    const inReport = new Set(result.items.map(({ code }) => code));
+    resupplyEntries = Object.fromEntries(Object.entries(resupplyEntries).filter(([code]) => inReport.has(code)));
+    resupplyReport = result;
+    resupplySearch = "";
+    resupplyFilter = "queue";
+    resupplyPage = 1;
+    setResupplyFeedback(`${result.pages} páginas · ${result.items.length} códigos lidos. A fila usa o saldo sistêmico atual do Cyara.`);
+    storeResupply();
+  } catch (error) { setResupplyFeedback(error.message); }
+  finally {
+    resupplyBusy = false;
+    input.value = "";
+    if (current === "resupply") render();
+  }
+}
+async function refreshResupply(exportRequest = false) {
+  if (resupplyBusy || operationalSaving || dirty || failed) return;
+  resupplyBusy = true;
+  setResupplyFeedback("Atualizando os saldos antes da revisão…");
+  render();
+  try {
+    await reloadOperationalState();
+    index();
+    if (!exportRequest) return setResupplyFeedback("Saldos atualizados. Confira os itens que precisam de nova revisão.");
+    const rows = resupplyRows().filter((row) => resupplyEntries[row.code]?.reviewed);
+    if (!rows.length) throw Error("Marque Revisado para pedir nos itens que deseja incluir.");
+    const changed = rows.filter((row) => !row.eligible || row.evidence !== resupplyEntries[row.code].reviewed);
+    if (changed.length) throw Error(`Revise novamente os códigos com saldo alterado: ${changed.slice(0, 8).map((row) => row.code).join(", ")}.`);
+    const missing = rows.filter((row) => !(asNum(resupplyEntries[row.code].quantity) > 0) || !invoiceQuantity(asNum(resupplyEntries[row.code].quantity)));
+    if (missing.length) throw Error(`Informe a quantidade a pedir nos códigos ${missing.slice(0, 8).map((row) => row.code).join(", ")}.`);
+    const summary = { name: "Pedido de resuprimento", headers: ["Código", "Descrição", "Unidade", "Sistêmico atual", "Físico atual", "Quantidade a pedir", "Situação", "Observação", "Referência sistêmica", "Data/hora do saldo"],
+      rows: rows.map((row) => [row.code, row.name, row.unit || stockPresentation(row.item), row.item.s,
+        row.item.f === 0 && row.item.fsource === null ? null : row.item.f, asNum(resupplyEntries[row.code].quantity),
+        resupplyLabels[row.situation], resupplyEntries[row.code].note, row.item.sd, row.item.st ? time(row.item.st) : null]) };
+    writeXlsx([summary, substituteSheet(rows, "Similares e substitutos")], "Cyara_Resuprimentos_" + day());
+    setResupplyFeedback(`Pedido preparado com ${rows.length} materiais.`);
+  } catch (error) { setResupplyFeedback(error.message); }
+  finally {
+    resupplyBusy = false;
+    if (current === "resupply") render();
+  }
+}
+function resupplyView() {
+  const rows = resupplyRows();
+  const zero = rows.filter((row) => row.eligible).length;
+  const selected = rows.filter((row) => resupplyEntries[row.code]?.reviewed).length;
+  return heading("Estoque", "Resuprimentos", "Confira os códigos zerados, verifique os similares e prepare o pedido ao CD.") +
+    `<section class="panel pdf-related-panel"><label class="stock-file-action native-upload">
+      ${stockFileLabel("pdf", "Carregar PDF de resuprimentos", "Lista de estoque organizado")}
+      <input id="resupply-file" type="file" aria-label="Carregar PDF de resuprimentos" accept="application/pdf,.pdf" onchange="loadResupply(this)" ${resupplyBusy ? "disabled" : ""}></label>
+      <p id="resupply-feedback" role="status">${esc(resupplyFeedback)}</p>
+      ${resupplyReport ? `<p>${br(resupplyReport.date)} · ${zero} códigos zerados no PDF e no Cyara · <span id="resupply-selected-count">${selected}</span> marcados para pedir</p>
+        <div class="toolbar"><input type="search" aria-label="Pesquisar resuprimentos" placeholder="Código, nome ou código similar" value="${esc(resupplySearch)}" oninput="resupplySearch=this.value;resupplyPage=1;changeResupplyPage(0)">
+        <select aria-label="Filtrar resuprimentos" onchange="resupplyFilter=this.value;resupplyPage=1;changeResupplyPage(0)">
+          ${[["queue", "Zerados no PDF e no Cyara"], ["cd", "Possível bloqueio no CD"], ["selected", "Marcados para pedir"], ["mismatch", "Divergentes"], ["unknown", "Saldo a confirmar"], ["all", "Todos do PDF"]].map(([value, label]) =>
+            `<option value="${value}" ${value === resupplyFilter ? "selected" : ""}>${label}</option>`).join("")}</select>
+        <button type="button" class="btn" onclick="refreshResupply()" ${resupplyBusy ? "disabled" : ""}>Atualizar saldos</button>
+        <button type="button" class="btn primary" onclick="refreshResupply(true)" ${resupplyBusy ? "disabled" : ""}>Baixar pedido de resuprimento</button></div>
+        <div id="resupply-results">${resupplyResults()}</div>` : ""}</section>`;
+}
 function exportPdfRelated() {
   const rows = pdfRelatedRows();
   const summary = { name: "Materiais do PDF", headers: ["Código", "Descrição", "Saldo no PDF", "Data do PDF", "Sistêmico atual", "Vínculos", "Situação no CD"],
@@ -4950,7 +5125,7 @@ async function init() {
       dirty ||
       failed ||
       $("modal").classList.contains("open") ||
-      ["email", "batch", "import", "conference", "settings"].includes(current)
+      ["email", "batch", "import", "conference", "resupply", "settings"].includes(current)
     )
       return;
     const currentSerial = serial;
@@ -4969,7 +5144,7 @@ async function init() {
           serial !== currentSerial ||
           dirty ||
           $("modal").classList.contains("open") ||
-          ["email", "batch", "import", "conference", "settings"].includes(current)
+          ["email", "batch", "import", "conference", "resupply", "settings"].includes(current)
         )
           return;
         state = fresh;

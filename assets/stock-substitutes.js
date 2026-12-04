@@ -59,6 +59,17 @@ export function substituteRisk({ official, other, unknown }) {
   return official ? "Possível bloqueio no CD" : other ? "Saldo em similar ou mapeado · validar com o CD" :
     unknown ? "Saldo sistêmico de substituto a confirmar" : "";
 }
+export function resupplyStatus(item, related, listedBalance) {
+  if (!Number.isFinite(item?.s)) return "unknown";
+  if (Number.isFinite(listedBalance) && (listedBalance === 0) !== (item.s === 0)) return "mismatch";
+  if (item.s !== 0) return "stock";
+  if (Number.isFinite(item.f) && item.f > 0) return "physical";
+  if (related.official) return "cd";
+  if (related.entries.some((entry) => entry.system > 0 || entry.physical > 0)) return "similar";
+  if (related.unknown) return "unknown-related";
+  if (!related.entries.length) return "unmapped";
+  return "zero";
+}
 const balanceNumber = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 6 });
 const recordedTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium", timeZone: "America/Sao_Paulo" });
 export function formatSubstituteBalance(value, date, timestamp, source) {
