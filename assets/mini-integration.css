@@ -39,6 +39,9 @@
 .global-conference-head { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
 .global-conference-head .btn, .global-prepare .btn { min-height: 44px; }
 .global-conference-head p { margin: 0; }
+.global-conference .global-document-summary { margin: 8px 0; }
+.global-document-summary > summary { min-height: 44px; align-content: center; font-weight: 650; cursor: pointer; }
+.global-conference .conference-subcopy { overflow-wrap: anywhere; }
 .global-conference :is(#conference-status, #global-sync-error):empty { display: none; }
 :is(.global-conference, .global-prepare) .conference-row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);

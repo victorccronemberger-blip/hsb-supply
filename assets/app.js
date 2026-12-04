@@ -1685,6 +1685,11 @@ function conferenceInvoicePanel(readOnly) {
       if (line.pdf) sources.set(line.number, line.pdf);
     }
   }
+  if (globalConferenceMode) {
+    if (!notes.length) return "";
+    return `<details class="global-document-summary"><summary>${notes.length} ${notes.length === 1 ? "nota fiscal" : "notas fiscais"}</summary>
+      <ul class="invoice-tags">${notes.map((note) => `<li><span><strong>NF ${esc(note)}</strong> · ${counts.get(note) ?? 0} itens${sources.has(note) ? " · Controle " + esc(sources.get(note).control) : ""}</span></li>`).join("")}</ul></details>`;
+  }
   return `<section class="conference-invoices" aria-label="Notas fiscais da manobra"><h3>Notas fiscais</h3>
     ${!readOnly ? `<form class="invoice-inline" onsubmit="addConferenceInvoice(event)"><label>Número ou referência da NF<input id="conference-invoice-reference" maxlength="36" required placeholder="Ex.: 001234 / S2"></label>
       <button type="submit" class="btn">Adicionar NF</button></form>` : ""}
@@ -2033,9 +2038,11 @@ function conferenceRefresh(keepFocus = false) {
   const container = $("conference-content");
   const field = container.querySelector(".conference-filter input[type=search]");
   const pos = field?.selectionStart;
+  const documentsOpen = container.querySelector(".global-document-summary")?.open;
   const expanded = [...container.querySelectorAll(".conference-item-links[open]")]
     .map((item) => [item.closest("[data-conference-code]").dataset.conferenceCode, item.dataset.conferenceDetails]);
   container.innerHTML = conferenceRows();
+  if (documentsOpen) container.querySelector(".global-document-summary")?.setAttribute("open", "");
   for (const [code, type] of expanded) {
     container.querySelector(`[data-conference-code="${CSS.escape(code)}"] [data-conference-details="${CSS.escape(type)}"]`)?.setAttribute("open", "");
   }
