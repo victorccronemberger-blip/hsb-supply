@@ -222,32 +222,40 @@ function getRows() {
 function tags(x) {
   return `<span class="pill ${x.status === "Crítico" ? "red" : x.status === "Suficiente" ? "teal" : x.status === "Sem saldo" || x.status === "Sem meta" ? "gold" : ""}">${esc(x.status)}</span>`;
 }
-function subsText(x, extra = false) {
-  let ids = extra ? x.extra : x.subs;
-  return (
-    ids
-      .map((c) => {
-        let y = map.get(c);
-        return `${c} | S: ${fmt(y?.s)} | F: ${fmt(y?.f)}${y ? " (" + physicalLabel(y) + ")" : " | não cadastrado"}`;
-      })
-      .join("\n") || "—"
-  );
+const { formatSubstituteBalance, indexStockSubstitutes, substituteKinds, substituteRisk } = window.hsbSubstitutes;
+let substitutesSource, substitutesIndex;
+function itemSubstitutes(code) {
+  if (substitutesSource !== state.items) {
+    substitutesSource = state.items;
+    substitutesIndex = indexStockSubstitutes(state.items);
+  }
+  return substitutesIndex(code);
 }
-function subsHtml(x) {
-  let out = (ids, kind) =>
-    ids
-      .map((c) => {
-        let y = map.get(c);
-        return `<div class="sub"><button class="link" ${y ? `onclick="edit('${esc(c)}')"` : "disabled"}>${esc(c)}</button> <span class="muted">${kind}</span> · S: ${fmt(y?.s)} · F: ${fmt(y?.f)}${y ? " (" + physicalLabel(y) + ")" : " · não cadastrado"}</div>`;
-      })
-      .join("");
-  return (
-    out(x.subs, "Oficial") +
-      out(
-        x.extra.filter((c) => !x.subs.includes(c)),
-        "Map.",
-      ) || '<span class="muted">—</span>'
-  );
+const substituteSystem = ({ system, item }) => formatSubstituteBalance(system, item?.sd, item?.st, item?.source);
+const substitutePhysical = ({ physical, item }) => formatSubstituteBalance(physical, item?.fd, item?.ft, item?.fsource);
+function substituteText(entry) {
+  const { code, kind, item } = entry;
+  return `${code}${item ? " · " + item.name + (item.segment ? " · " + item.segment : "") : " · Código sem cadastro"} | ${substituteKinds[kind]} | Sistêmico: ${substituteSystem(entry)} | Físico: ${substitutePhysical(entry)}`;
+}
+function subsText(x, extra = false) {
+  return itemSubstitutes(x.code).entries.filter((entry) => (entry.kind !== "official") === extra).map(substituteText).join("\n") || "—";
+}
+function subsHtml(x, { showEmpty = false } = {}) {
+  const related = itemSubstitutes(x.code);
+  if (!related.entries.length) return showEmpty ? '<p class="muted">Sem similares ou substitutos no cadastro.</p>' : "";
+  return `<details class="substitutes" ${printing ? "open" : ""}><summary>Similares e substitutos · ${related.entries.length}</summary>
+    <ul>${related.entries.map((entry) => {
+      const { code, item, kind, system } = entry;
+      return `<li><strong>${item ? `<a target="_top" href="${materialLink('item/' + code, {})}">${esc(code)}</a>` : esc(code)} · ${esc(item?.name || "Código sem cadastro")}</strong>
+          <small>${esc(substituteKinds[kind])}${item?.segment ? " · " + esc(item.segment) : ""}${item?.p12 ? " · P12 " + esc(item.p12) : ""}</small>
+          <small${system > 0 ? ' class="substitute-positive"' : ""}>Sistêmico ${esc(substituteSystem(entry))}</small>
+          <small>Físico ${esc(substitutePhysical(entry))}</small></li>`;
+    }).join("")}</ul></details>`;
+}
+function substituteRiskTag(code) {
+  const related = itemSubstitutes(code);
+  const risk = substituteRisk(related);
+  return risk ? `<small class="${related.official ? "substitute-risk" : "substitute-info"}">${esc(risk)}</small>` : "";
 }
 function heading(k, title, desc, actions = "") {
   return `<div class="heading"><div><div class="eyebrow">${k.replace(/^\d+ \/ /, "")}</div><h1>${title}</h1><p>${desc}</p></div><div class="actions hideprint">${actions}</div></div>`;
@@ -320,12 +328,7 @@ function dashboard(rows) {
     lack = mon.filter((x) => x.target === null),
     zero = mon.filter((x) => x.stock === 0),
     excess = mon.filter((x) => x.excess > 0),
-    alt = crit.filter((x) =>
-      x.subs.some((c) => {
-        let y = map.get(c);
-        return y && derive(y).stock > 0;
-      }),
-    );
+    alt = crit.filter((x) => itemSubstitutes(x.code).official);
   let latest = state.batches
     .map((b) => b.day)
     .sort()
@@ -347,7 +350,7 @@ function dashboard(rows) {
       `${hasAccess("receipts.import") ? '<button class="btn primary" onclick="openConferenceFile()">Importar espelho do dia</button>' : ""}<button class="btn" onclick="exportAll()">Exportar relatório Excel</button><button class="btn" onclick="window.print()">Imprimir</button>`,
     ) +
     warning() +
-    `<div class="grid">${kpi("Materiais cadastrados", rows.length, "Cadastro oficial HSB")}${kpi("Estoque crítico", crit.length, `${mon.length} materiais monitorados`, "red")}${kpi("Validação preventiva", val.length, `Prazo de ${state.settings.days} dias`, "gold")}${kpi("Saldos sistêmicos conhecidos", known.length, `${fmt(rows.length - known.length)} sem saldo`, "teal")}${kpi("Estoque zerado", zero.length, "Monitorados com saldo zero", "red")}${kpi("Excedentes para avaliação", excess.length, "Não representa devolução autorizada", "gold")}${kpi("Divergências de inventário", comp.length - ok.length, `${comp.length} códigos comparáveis`, "red")}${kpi("Críticos com substituto em estoque", alt.length, "Equivalência e unidade a confirmar", "teal")}</div><div class="two"><div class="panel"><h2>Saúde dos materiais monitorados</h2><div class="bar">${[
+    `<div class="grid">${kpi("Materiais cadastrados", rows.length, "Cadastro oficial HSB")}${kpi("Estoque crítico", crit.length, `${mon.length} materiais monitorados`, "red")}${kpi("Validação preventiva", val.length, `Prazo de ${state.settings.days} dias`, "gold")}${kpi("Saldos sistêmicos conhecidos", known.length, `${fmt(rows.length - known.length)} sem saldo`, "teal")}${kpi("Estoque zerado", zero.length, "Monitorados com saldo zero", "red")}${kpi("Excedentes para avaliação", excess.length, "Não representa devolução autorizada", "gold")}${kpi("Divergências de inventário", comp.length - ok.length, `${comp.length} códigos comparáveis`, "red")}${kpi("Críticos com possível bloqueio no CD", alt.length, "Substituto oficial com saldo sistêmico", "teal")}</div><div class="two"><div class="panel"><h2>Saúde dos materiais monitorados</h2><div class="bar">${[
       [crit.length, "#b6323d"],
       [good.length, "#147b68"],
       [mon.length - crit.length - good.length, "#a1b4c2"],
@@ -374,8 +377,7 @@ function match(x) {
       x.family,
       x.segment,
       x.group,
-      ...x.subs,
-      ...x.extra,
+      ...itemSubstitutes(x.code).entries.map((entry) => entry.code),
     ].some((v) => norm(v).includes(q))
   );
 }
@@ -400,6 +402,8 @@ function eligibleRows(rows) {
   else a = a.sort((x, y) => x.name.localeCompare(y.name));
   if (filter === "critical") a = a.filter((x) => x.critical);
   if (filter === "recurring") a = a.filter((x) => (recurringShortages().get(x.code)?.length ?? 0) >= 2);
+  if (filter === "cd-risk") a = a.filter((x) => itemSubstitutes(x.code).official > 0);
+  if (filter === "related-balance") a = a.filter((x) => itemSubstitutes(x.code).other > 0);
   if (filter === "zero") a = a.filter((x) => x.monitored && x.stock === 0);
   if (filter === "unmon") a = a.filter((x) => !x.monitored);
   if (filter === "missingphysical") a = a.filter((x) => !number(x.f));
@@ -430,7 +434,7 @@ function stockView(rows) {
     critical: [
       "02 / Operação",
       "Lista crítica",
-      "Veja quais materiais estão abaixo da meta. Busque pelo código ou pelo nome para abrir um item.",
+      "Veja quais materiais estão abaixo da meta e em quais casos vale revisar o envio automático com o CD.",
     ],
     validation: [
       "03 / Confiabilidade",
@@ -451,7 +455,7 @@ function stockView(rows) {
           ["old", "Prazo vencido"],
         ]
       : current === "critical"
-        ? [["all", "Todos os críticos"], ["recurring", "Com faltas recorrentes"]]
+        ? [["all", "Todos os críticos"], ["cd-risk", "Possível bloqueio no CD"], ["related-balance", "Saldo em similares ou mapeados"], ["recurring", "Com faltas recorrentes"]]
         : [
             ["all", "Todos os materiais"],
             ["mon", "Monitorados"],
@@ -484,14 +488,13 @@ function stockTable(rows) {
     "Última ref.",
     "A solicitar",
     "Excedente",
-    "Substitutos (S/F)",
     "Situação",
   ];
   if (current === "validation") headers.splice(6, 0, "Idade do saldo usado");
   let html = slice
     .map(
       (x) =>
-        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span>${criticalEvidence(x.code, shortages?.get(x.code))}</td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${subsHtml(x)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
+        `<tr><td class="code"><button class="link" onclick="edit('${esc(x.code)}')">${esc(x.code)}</button><br><span class="muted">P12 ${esc(x.p12 || "—")}</span></td><td class="name">${esc(x.name)}<br><span class="muted">${esc(x.family)} · ${esc(x.segment)}</span>${criticalEvidence(x.code, shortages?.get(x.code))}${substituteRiskTag(x.code)}${subsHtml(x)}</td><td class="num">${fmt(x.weekly)}<br><span class="muted">Meta ${fmt(x.target)}</span></td><td class="num">${fmt(x.s)}<br><span class="muted">${br(x.sd)}<br>${x.st ? time(x.st) : "Carga sem hora"}</span></td><td class="num">${fmt(x.f)}<br><span class="muted">${br(x.fd)}<br>${x.ft ? time(x.ft) : "Sem hora registrada"}<br>${physicalLabel(x)}</span></td><td class="nowrap">${br(x.last)}<br><span class="muted">${esc(x.basis)} · ${br(x.decisionDate)}${x.staleDecision && number(x.stock) ? ' <b class="redtext">Vencido/sem data</b>' : ""}</span></td>${current === "validation" ? `<td class="redtext">${x.decisionAge === null ? "Sem data" : x.decisionAge}</td>` : ""}<td class="num redtext">${fmt(x.shortage)}</td><td class="num">${fmt(x.excess)}</td><td>${tags(x)}<br><span class="muted">${x.diff === null ? "" : `F−S: ${fmt(x.diff)}`}</span><br><span class="muted">${esc(x.monitor)}</span></td></tr>`,
     )
     .join("");
   return `<p class="muted" role="status">${fmt(a.length)} ${a.length === 1 ? "material encontrado" : "materiais encontrados"}</p>` + table(headers, html) + pagination(a.length);
@@ -585,7 +588,7 @@ function navigate(v, context = {}) {
     attentionContext = map.has(context.code) ? context.code : "";
     attentionCode = "";
     attentionEvidence = parseAttentionEvidence(context.evidence);
-    attentionTab = ["mine", "overdue"].includes(context.attention) ? context.attention :
+    attentionTab = ["mine", "overdue", "cd-risk"].includes(context.attention) ? context.attention :
       !attentionEvidence.length && state.attention?.find((entry) => entry.code === attentionContext)?.done ? "done" : "pending";
   }
   if (v === "conference") {
@@ -703,17 +706,7 @@ function edit(c, count = false) {
   const writable = hasAccess("inventory.write");
   let x = map.get(c);
   if (!x) return;
-  let d = derive(x),
-    family = state.items.filter(
-      (y) => y.family && y.family === x.family && y.code !== x.code,
-    ),
-    ids = [...new Set([...x.subs, ...x.extra, ...family.map((y) => y.code)])];
-  let html = ids
-    .map((id) => {
-      let y = map.get(id);
-      return `<tr><td>${y ? `<button class="link" onclick="edit('${esc(id)}')">${esc(id)}</button>` : esc(id)}</td><td>${esc(y?.name || "Não localizado")}</td><td>${x.subs.includes(id) ? "Oficial" : x.extra.includes(id) ? "Mapeamento" : "Família"}</td><td>${fmt(y?.s)} / ${br(y?.sd)}</td><td>${fmt(y?.f)} / ${br(y?.fd)}</td></tr>`;
-    })
-    .join("");
+  const d = derive(x);
   showModal(
     heading(
       "Registro individual",
@@ -740,7 +733,7 @@ function edit(c, count = false) {
         <label>Consumo semanal manual<input name="manual" type="number" min="0" step="any" placeholder="Estimado: ${fmt(number(x.cd30) ? x.cd30 * 7 : null)}" value="${number(x.manual) ? x.manual : ""}"></label>
         <label>Monitorar lista crítica<select name="monitor">${["Auto", "Sim", "Não"].map((m) => `<option ${x.monitor === m ? "selected" : ""}>${m}</option>`).join("")}</select></label>
         <label>Meta atual<input readonly value="${fmt(d.target)}"></label></div><button class="btn" type="submit">Salvar parâmetros</button></form></details>` : ""}
-      <h2 style="margin-top:24px">Códigos relacionados · saldos individuais</h2>${table(["Código", "Descrição", "Relação", "Sistêmico / data", "Físico / data"], html)}<p class="muted">Alternativas e membros da família têm saldos individuais.</p>`,
+      ${substituteRiskTag(c)}${subsHtml(x, { showEmpty: true })}`,
   );
   if (!writable) return;
   bindItemMovement(x);
@@ -777,6 +770,7 @@ async function reloadOperationalState() {
   revision = Number(response.headers.get("X-HSB-Revision"));
   showLastChange(response.headers.get("X-HSB-Updated-At"));
   cacheRows = null;
+  substituteReadAt = stamp();
 }
 async function sendOperationalChange(path, operation) {
   const response = await hsbFetch(path, {
@@ -1344,27 +1338,29 @@ async function reviewMirrorAttention(rows) {
     return null;
   return items.map(({ code, at }) => ({ code, at }));
 }
+function attentionEntries(tab, code = "") {
+  const owner = window.hsbBoot.account?.user?.id;
+  return (state.attention ?? []).filter((entry) => (!code || entry.code === code) && entry.done === (tab === "done") &&
+    (tab !== "mine" || (owner && entry.assignee?.id === owner)) &&
+    (tab !== "overdue" || (entry.due && entry.due < day())) && (tab !== "cd-risk" || itemSubstitutes(entry.code).official));
+}
 function attentionView() {
   const list = state.attention ?? [];
   const done = attentionTab === "done";
   const writable = hasAccess("inventory.write");
-  const owner = window.hsbBoot.account?.user?.id;
-  const mine = (entry) => Boolean(owner && !entry.done && entry.assignee?.id === owner);
-  const overdue = (entry) => !entry.done && entry.due && entry.due < day();
-  const visible = list.filter((entry) => (!attentionContext || entry.code === attentionContext) && entry.done === done &&
-    (attentionTab !== "mine" || mine(entry)) && (attentionTab !== "overdue" || overdue(entry)));
-  const tabs = [["pending", "Pendentes", list.filter((entry) => !entry.done).length],
-    ...(owner ? [["mine", "Minhas", list.filter(mine).length]] : []), ["overdue", "Atrasadas", list.filter(overdue).length],
-    ["done", "Concluídos", list.filter((entry) => entry.done).length]];
+  const visible = attentionEntries(attentionTab, attentionContext);
+  const tabs = [["pending", "Pendentes"], ...(window.hsbBoot.account?.user?.id ? [["mine", "Minhas"]] : []),
+    ["overdue", "Atrasadas"], ["cd-risk", "Risco no CD"], ["done", "Concluídos"]];
   const editing = list.find((entry) => entry.code === attentionCode);
   return `<section class="panel attention-panel">
-    <h1>Atenção</h1><p>Acompanhe materiais por código. Quando um item pendente aparecer numa manobra, a conferência vai destacar o que precisa ser verificado.</p>
+    <h1>Observatório</h1><p>Acompanhe os materiais em Atenção e consulte os saldos dos similares e substitutos.</p>
     ${attentionContext ? `<div class="actions"><strong>${esc(attentionContext)} · ${esc(map.get(attentionContext)?.name)}</strong>
       <button type="button" class="btn" onclick="navigate('attention')">Ver checklist completa</button></div>` : ""}
     ${writable ? `<form id="attention-form" onsubmit="saveAttentionForm(event)">
       <label>Buscar material por código ou nome<input id="attention-query" type="search" maxlength="120" autocomplete="off" aria-controls="attention-options" oninput="searchAttentionMaterial()"></label>
       <div id="attention-options" aria-live="polite"></div>
       <p id="attention-selected" aria-live="polite">${attentionCode ? esc(attentionCode + " · " + map.get(attentionCode)?.name) : ""}</p>
+      <div id="attention-substitutes">${attentionCode ? substituteRiskTag(attentionCode) + subsHtml({ code: attentionCode }, { showEmpty: true }) : ""}</div>
       <label>O que precisa ser conferido? <span class="muted">(opcional)</span>
         <textarea id="attention-note" maxlength="240" rows="2" placeholder="Ex.: verificar o lote e avisar a coordenação"></textarea></label>
       <div class="formgrid"><div><label for="attention-assignee">Responsável</label>
@@ -1375,19 +1371,31 @@ function attentionView() {
     </form>` : ""}
     <p id="attention-status" role="status"></p>
     <div class="actions" aria-label="Filtrar checklist">
-      ${tabs.map(([tab, label, count]) => `<button class="btn ${tab === attentionTab ? "primary" : ""}" type="button" aria-pressed="${tab === attentionTab}" onclick="setAttentionTab('${tab}')">${label} · ${count}</button>`).join("")}
+      ${tabs.map(([tab, label]) => `<button class="btn ${tab === attentionTab ? "primary" : ""}" type="button" aria-pressed="${tab === attentionTab}" onclick="setAttentionTab('${tab}')">${label} · ${attentionEntries(tab).length}</button>`).join("")}
     </div>
+    ${visible.length ? '<div class="actions"><button type="button" class="btn" onclick="exportObservatory()">Exportar Observatório</button></div>' : ""}
     <ul class="attention-checklist">${visible
       .sort((a, b) => (a.due || "9999").localeCompare(b.due || "9999") || (b.updatedAt ?? b.at).localeCompare(a.updatedAt ?? a.at))
       .map((entry) => `<li><div><strong>${esc(map.get(entry.code)?.name || entry.code)}</strong>
         <small>Código ${esc(entry.code)} · ${time(entry.updatedAt ?? entry.at)}</small>
         ${attentionMetadata(entry) ? `<small>${esc(attentionMetadata(entry))}</small>` : ""}${entry.note ? `<p>${esc(entry.note)}</p>` : ""}
+        ${substituteRiskTag(entry.code)}${subsHtml(entry, { showEmpty: true })}
         ${entry.sources?.length ? `<details><summary>${entry.sources.length} referência(s) de origem</summary>${attentionSourceLinks(entry.sources)}</details>` : ""}
         <a class="btn operation-context-link" target="_top" href="${materialLink('item/' + entry.code, {})}">Ver material</a></div>
         ${writable ? `<label class="attention-check"><input type="checkbox" ${entry.done ? "checked" : ""} onchange="toggleAttention(this,'${esc(entry.code)}')">Concluído</label>
         <button type="button" class="btn" onclick="selectAttentionMaterial('${esc(entry.code)}')">Editar orientação</button>` : ""}</li>`).join("") ||
         `<li>${done ? "Nenhum item concluído." : "Nenhum material aguardando atenção."}</li>`}</ul>
     </section>`;
+}
+function exportObservatory() {
+  const entries = attentionEntries(attentionTab, attentionContext);
+  const sheet = { name: "Observatório", headers: ["Código", "Descrição", "Sistêmico", "Físico", "Responsável", "Prazo", "Orientação", "Situação no CD"],
+    rows: entries.map((entry) => {
+      const item = map.get(entry.code);
+      return [entry.code, item?.name, item?.s, item?.f === 0 && item.fsource === null ? null : item?.f,
+        entry.assignee?.name, entry.due, entry.note, substituteRisk(itemSubstitutes(entry.code))];
+    }) };
+  writeXlsx([sheet, substituteSheet(entries.map((entry) => map.get(entry.code)).filter(Boolean), "Similares e substitutos")], "Cyara_Observatorio_" + day());
 }
 function attentionAssigneeOptions(selected) {
   const team = attentionTeam ?? [];
@@ -1433,6 +1441,7 @@ function searchAttentionMaterial() {
   if ($("attention-new-evidence")) $("attention-new-evidence").hidden = true;
   $("attention-save").disabled = true;
   $("attention-selected").textContent = "";
+  $("attention-substitutes").replaceChildren();
   if (!term) {
     options.replaceChildren();
     return;
@@ -1451,6 +1460,7 @@ function selectAttentionMaterial(code, focus = true) {
   $("attention-query").value = code;
   $("attention-options").replaceChildren();
   $("attention-selected").textContent = code + " · " + item.name;
+  $("attention-substitutes").innerHTML = substituteRiskTag(code) + subsHtml(item, { showEmpty: true });
   $("attention-save").disabled = false;
   const entry = (state.attention ?? []).find((row) => row.code === code);
   $("attention-note").value = entry?.note ?? "";
@@ -3340,7 +3350,7 @@ function stockSheet(name, a) {
       "A solicitar",
       "Excedente p/ análise",
       "Substitutos oficiais (S/F)",
-      "Mapeamento extra (S/F)",
+      "Outros similares e substitutos (S/F)",
       "Última referência",
       "Dias sem atualização",
       "Situação",
@@ -3406,7 +3416,8 @@ function operationalSheet(name, a) {
     "A solicitar",
     "Excedente",
     "Substitutos oficiais (S/F)",
-    "Mapeamento extra (S/F)",
+    "Outros similares e substitutos (S/F)",
+    "Situação no CD",
     "Situação",
   ];
   let rows = a.map((x) => [
@@ -3428,6 +3439,7 @@ function operationalSheet(name, a) {
     x.excess,
     subsText(x),
     subsText(x, true),
+    substituteRisk(itemSubstitutes(x.code)),
     x.status,
   ]);
   return { name, headers, rows };
@@ -3496,15 +3508,9 @@ function exportCurrent() {
       validation: "Validação",
       inventory: "Inventário",
     }[current];
-    writeXlsx(
-      [
-        (current === "inventory" ? stockSheet : operationalSheet)(
-          name,
-          eligibleRows(getRows()),
-        ),
-      ],
-      "HSB_" + name.replaceAll(" ", "_") + "_" + day(),
-    );
+    const rows = eligibleRows(getRows());
+    const main = (current === "inventory" ? stockSheet : operationalSheet)(name, rows);
+    writeXlsx([main, substituteSheet(rows, "Similares e substitutos")], "HSB_" + name.replaceAll(" ", "_") + "_" + day());
   }
 }
 function exportAll() {
@@ -3613,9 +3619,11 @@ function actionSheet(name, rows) {
       "Data referência",
       "Quantidade sugerida",
       "Substitutos oficiais (S/F)",
+      "Outros similares e substitutos (S/F)",
+      "Situação no CD",
       "Atenção",
     ],
-    widths: [14, 14, 53, 15, 13, 13, 14, 16, 16, 36, 31],
+    widths: [14, 14, 53, 15, 13, 13, 14, 16, 16, 42, 42, 36, 31],
     rows: rows.map((x) => [
       x.code,
       x.p12,
@@ -3627,6 +3635,8 @@ function actionSheet(name, rows) {
       x.decisionDate,
       name === "Solicitações" ? x.shortage : x.excess,
       subsText(x),
+      subsText(x, true),
+      substituteRisk(itemSubstitutes(x.code)),
       !state.settings.confirmed
         ? "Premissas não confirmadas; validar antes de agir"
         : x.staleDecision
@@ -3635,40 +3645,35 @@ function actionSheet(name, rows) {
     ]),
   };
 }
-function substituteSheet(rows) {
+function substituteSheet(rows, name = "Substitutos críticos") {
   return {
-    name: "Substitutos críticos",
+    name,
     headers: [
       "Código principal",
       "Descrição principal",
       "Código relacionado",
       "P12 relacionado",
       "Descrição relacionada",
+      "Apresentação / unidade",
       "Tipo de vínculo",
+      "Situação no CD",
       "Saldo sistêmico",
-      "Data saldo",
+      "Data sistêmica",
+      "Registro sistêmico BRT",
+      "Origem sistêmica",
       "Quantidade física",
       "Data física",
+      "Registro físico BRT",
       "Origem físico",
     ],
-    rows: rows.flatMap((x) =>
-      [...new Set([...x.subs, ...x.extra])].map((c) => {
-        let y = map.get(c);
-        return [
-          x.code,
-          x.name,
-          c,
-          y?.p12,
-          y?.name,
-          x.subs.includes(c) ? "Oficial" : "Mapeamento extra",
-          y?.s,
-          y?.sd,
-          y?.f,
-          y?.fd,
-          y ? physicalLabel(y) : null,
-        ];
-      }),
-    ),
+    freezeCode: true,
+    widths: [15, 46, 15, 15, 46, 20, 29, 40, 18, 16, 22, 21, 18, 16, 22, 20],
+    rows: rows.flatMap((x) => itemSubstitutes(x.code).entries.map(({ code, kind, item, system, physical }) => [
+      x.code, x.name, code, item?.p12, item?.name || "Código sem cadastro", item?.segment, substituteKinds[kind],
+      system > 0 ? substituteRisk({ official: kind === "official", other: kind !== "official" }) : system === null ? "Sem saldo informado" : "",
+      system, item?.sd, item?.st ? time(item.st) : null, item?.source, physical, physical === null ? null : item?.fd,
+      physical !== null && item?.ft ? time(item.ft) : null, physical === null ? null : item?.fsource,
+    ])),
   };
 }
 let stockPdfSelection = null, stockPdfBusy = false;
@@ -4134,6 +4139,15 @@ function emailSubject() {
     ? "Formulário NS da manobra do dia " + br(emailDraft.date)
     : "";
 }
+function emailSubstitutionGroups(rows, selected) {
+  return [...new Map([...rows, ...selected].map((row) => [row.code, row.name]))]
+    .map(([code, name]) => ({ code, name, ...itemSubstitutes(code) }))
+    .filter((group) => group.entries.length);
+}
+const emailSubstituteHeading = "Similares e substitutos para revisar com o CD";
+let substituteReadAt = stamp();
+const emailSubstituteContext = () => `Posição do Cyara consultada em ${time(substituteReadAt)}. Confira apresentação e unidade. Substituto oficial com saldo sistêmico pode impedir o envio automático.`;
+const emailSubstituteTitle = (group) => `${group.code} · ${group.name}${substituteRisk(group) ? " · " + substituteRisk(group) : ""}`;
 function emailBody() {
   let rows = emailRows(),
     sel = emailSelected(),
@@ -4154,25 +4168,33 @@ function emailBody() {
     cell =
       "border:1px solid #777;padding:5px 7px;vertical-align:middle;font-family:Arial,sans-serif;font-size:12px;";
   const columns = emailColumns();
-  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #777"><thead><tr>${columns.map((h) => `<th style="${cell}position:static;background:#f5f5f5;color:#c00000;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${emailRowValues(r).map((value, index) => `<td style="${cell}${index === 1 ? "" : "text-align:center"}">${esc(value)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}" style="${cell}">Nenhum item não atendido.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}</div>`;
+  const groups = emailSubstitutionGroups(rows, sel);
+  const substitutions = groups.length ? `<h3 style="margin:22px 0 5px;font-size:14px;color:#193347">${emailSubstituteHeading}</h3>
+    <p>${esc(emailSubstituteContext())}</p>${groups.map((group) => `<p style="margin:12px 0 4px"><strong>${esc(emailSubstituteTitle(group))}</strong></p>
+    <ul style="margin:0 0 8px;padding-left:22px">${group.entries.map((entry) => `<li>${esc(substituteText(entry))}</li>`).join("")}</ul>`).join("")}` : "";
+  return `<div style="font-family:Arial,sans-serif;color:#222;font-size:13px"><p style="font-weight:bold;margin:0 0 7px;color:#222">Lista de materiais não atendidos${emailPartial ? " e parcialmente atendidos" : ""}:</p><table border="1" cellpadding="5" cellspacing="0" style="border-collapse:collapse;width:100%;table-layout:auto;border:1px solid #777"><thead><tr>${columns.map((h) => `<th style="${cell}position:static;background:#f5f5f5;color:#c00000;text-align:center;font-weight:bold">${h}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${emailRowValues(r).map((value, index) => `<td style="${cell}${index === 1 ? "" : "text-align:center"}">${esc(value)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${columns.length}" style="${cell}">Nenhum item não atendido.</td></tr>`}</tbody></table>${section("LISTA CRÍTICA URGENTE!", "urgent")}${section("LISTA CRÍTICA - 2", "critical")}${substitutions}</div>`;
 }
 function emailPlain() {
+  const rows = emailRows();
   let sel = emailSelected(),
     h = emailHistory(emailDraft),
     line = (x) =>
       `${x.code} - ${x.name}${emailCounts && (h.get(x.code) || 0) >= 2 ? " - " + h.get(x.code) + " MANOBRAS NÃO ATENDIDAS (HISTÓRICO REGISTRADO)" : ""}`;
+  const groups = emailSubstitutionGroups(rows, sel);
   return [
     "Lista de materiais não atendidos" +
       (emailPartial ? " e parcialmente atendidos" : "") +
       ":",
     emailColumns().join("\t"),
-    ...emailRows().map((r) => emailRowValues(r).join("\t")),
+    ...rows.map((r) => emailRowValues(r).join("\t")),
     "",
     "LISTA CRÍTICA URGENTE!",
     ...sel.filter((x) => x.priority === "urgent").map(line),
     "",
     "LISTA CRÍTICA - 2",
     ...sel.filter((x) => x.priority === "critical").map(line),
+    ...(groups.length ? ["", emailSubstituteHeading, emailSubstituteContext(),
+      ...groups.flatMap((group) => ["", emailSubstituteTitle(group), ...group.entries.map((entry) => "- " + substituteText(entry))])] : []),
   ].join("\n");
 }
 function emailChoice(c, v) {
@@ -4240,7 +4262,7 @@ function emailSelectTable() {
         .slice(0, 100)
         .map(
           (x) =>
-            `<tr><td class="code">${esc(x.code)}</td><td class="name">${esc(x.name)}</td><td class="num">${fmt(x.s)}</td><td class="num">${fmt(x.f)}</td><td class="num">${fmt(x.target)}</td><td>${tags(x)}${x.staleDecision ? '<div class="muted">Saldo a validar</div>' : ""}</td><td class="num">${h.get(x.code) || 0}</td><td><select aria-label="Classificação ${esc(x.code)}" onchange="emailChoice('${esc(x.code)}',this.value)">${[
+            `<tr><td class="code">${esc(x.code)}</td><td class="name">${esc(x.name)}${substituteRiskTag(x.code)}${subsHtml(x)}</td><td class="num">${fmt(x.s)}</td><td class="num">${fmt(x.f)}</td><td class="num">${fmt(x.target)}</td><td>${tags(x)}${x.staleDecision ? '<div class="muted">Saldo a validar</div>' : ""}</td><td class="num">${h.get(x.code) || 0}</td><td><select aria-label="Classificação ${esc(x.code)}" onchange="emailChoice('${esc(x.code)}',this.value)">${[
               ["none", "Não incluir"],
               ["urgent", "Urgente"],
               ["critical", "Crítica 2"],
@@ -4327,6 +4349,24 @@ async function emailCopy(kind) {
     }
   }
 }
+async function refreshEmailStock(button) {
+  if (!emailDraft || operationalSaving || dirty || failed) return;
+  button.disabled = true;
+  operationalSaving = true;
+  const status = $("email-stock-status");
+  status.textContent = "Consultando os saldos no servidor…";
+  try {
+    await reloadOperationalState();
+    index();
+    emailRefresh();
+    status.textContent = "Saldos atualizados. Confira a prévia antes de enviar.";
+  } catch {
+    status.textContent = "Não foi possível consultar os saldos. A prévia mantém a última posição carregada.";
+  } finally {
+    operationalSaving = false;
+    button.disabled = false;
+  }
+}
 function emailDownload() {
   if (!emailDraft) return;
   download(
@@ -4382,7 +4422,7 @@ function emailView() {
     `<div class="drop hideprint" id="email-drop"><p>Arquivo .xlsx ou .xlsm com a aba Manobra.</p><input class="file" id="email-file" type="file" accept=".xlsx,.xlsm" onchange="emailLoad(this.files[0])"><button class="btn primary" onclick="$('email-file').click()">${emailBusy ? "Processando…" : "Carregar espelho para o NS"}</button>${emailError ? `<p class="redtext" role="alert">Falha: ${esc(emailError)}${p ? " · rascunho anterior preservado." : ""}</p>` : ""}</div><details class="panel"><summary>Opções da manobra</summary><label>Identificador da manobra no dia<input id="receipt-event" value="${esc(receiptEvent)}" oninput="receiptEvent=this.value" maxlength="40" aria-label="Identificador da manobra"></label><p>Use o mesmo identificador na revisão e outro para uma manobra independente.</p></details>` +
     (p ? attentionBanner(attentionMatches(p.recs)) : "") +
     (p
-      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? (hasAccess("receipts.import") ? '<button class="btn" onclick="returnToConference()">Voltar à conferência</button>' : "") : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><div class="actions" style="margin:12px 0"><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
+      ? `<div class="panel hideprint" style="margin-bottom:16px"><h2>${esc(p.file)} · ${br(p.date)}</h2><div class="grid">${kpi("Registros", p.recs.length, "Espelho selecionado")}${kpi("Não atendidos", p.recs.filter((r) => emailOFR(r) === "Não atendido").length, "OFR / confirmação", "red")}${kpi("Parciais", p.recs.filter((r) => emailOFR(r) === "Parcialmente atendido").length, "Opcional na tabela", "gold")}${kpi("Notas fiscais", p.recs.filter((r) => emailOFR(r) && emailNF(r)).length, "Notas identificadas")}</div>${p.recs.some(emailMismatch) ? '<div class="notice">Há divergências entre OFR e quantidades. Revise o espelho antes de enviar; a indicação de falta é preservada.</div>' : ""}<div class="actions"><label><input type="checkbox" ${emailPartial ? "checked" : ""} onchange="emailPartial=this.checked;emailRefresh(false)"> Incluir parcialmente atendidos</label><label><input type="checkbox" ${emailCounts ? "checked" : ""} onchange="emailCounts=this.checked;emailRefresh(false)"> Incluir reincidências do histórico</label>${p.saved ? (hasAccess("receipts.import") ? '<button class="btn" onclick="returnToConference()">Voltar à conferência</button>' : "") : '<button class="btn" onclick="emailCommit()">Aplicar espelho ao estoque</button>'}</div></div><div class="panel hideprint" style="margin-bottom:16px"><h2>Revisar listas críticas</h2><p>Seleção automática: saldo zero com meta = urgente; abaixo da meta = crítica 2. A previsão considera o espelho selecionado e preserva correções manuais. Você pode incluir, retirar ou mudar a prioridade de qualquer código neste e-mail, sem mudar o cadastro. ${state.settings.confirmed ? "" : "Consumo CD30 ainda não confirmado: revise as sugestões."} Reincidências contam dias/manobras registrados, não uma sequência presumida.</p><div class="toolbar" style="margin-top:12px"><input id="email-code" placeholder="Código de material"><select id="email-level"><option value="urgent">Urgente</option><option value="critical">Crítica 2</option></select><button class="btn primary" onclick="emailAdd()">Adicionar / classificar</button><button class="btn" onclick="emailReset()">Repor seleção automática</button></div><div class="toolbar"><input id="email-search" value="${esc(emailSearch)}" placeholder="Buscar código, P12 ou descrição" oninput="emailSearch=this.value;$('email-selection').innerHTML=emailSelectTable()"><select id="email-filter" onchange="emailOnly=this.value;$('email-selection').innerHTML=emailSelectTable()"><option value="selected" ${emailOnly === "selected" ? "selected" : ""}>Selecionados para o e-mail</option><option value="all" ${emailOnly === "all" ? "selected" : ""}>Todo o cadastro</option></select></div><div id="email-selection">${emailSelectTable()}</div></div><div class="panel"><div class="hideprint"><h2 id="ns-preview-title" tabindex="-1" style="scroll-margin-top:80px">Assunto e prévia do e-mail</h2><div class="toolbar"><textarea id="email-subject" aria-label="Assunto do e-mail" readonly rows="2" style="width:100%;max-width:650px;resize:vertical">${esc(emailSubject())}</textarea><button class="btn" onclick="emailCopy('subject')">Copiar assunto</button></div><div id="email-summary" class="muted"></div><p id="email-stock-status" role="status"></p><div class="actions" style="margin:12px 0"><button type="button" class="btn" onclick="refreshEmailStock(this)">Atualizar saldos</button><button class="btn primary" onclick="emailCopy('body')">Copiar e-mail formatado</button><button class="btn" onclick="emailCopy('plain')">Copiar texto</button><button class="btn" onclick="emailDownload()">Baixar HTML do e-mail</button><button class="btn" onclick="window.print()">Imprimir</button></div><textarea id="email-text" hidden rows="6" readonly></textarea><p>No Outlook, toque e segure no corpo da mensagem e escolha Colar. Se a cópia formatada estiver indisponível, use o texto ou baixe o HTML. Revise antes de enviar.</p></div><div id="email-preview" style="background:#fff;padding:16px;border:1px solid #dbe4eb;border-radius:6px;overflow:auto">${emailBody()}</div></div>`
       : '<div class="panel"><p>Selecione o espelho diário para gerar a tabela e as sugestões de lista crítica.</p></div>')
   );
 }
@@ -4441,6 +4481,7 @@ function deltaFrom(previous, next) {
 function save(attentionReviewed = []) {
   dirty = true;
   cacheRows = null;
+  substitutesSource = null;
   if (failed) return Promise.resolve(false);
   const ticket = ++serial;
   const snapshot = structuredClone(state);
@@ -4584,6 +4625,7 @@ async function init() {
         )
           return;
         state = fresh;
+        substituteReadAt = stamp();
         revision = Number(response.headers.get("X-HSB-Revision"));
         showLastChange(response.headers.get("X-HSB-Updated-At"));
         lastConfirmed = structuredClone(fresh);

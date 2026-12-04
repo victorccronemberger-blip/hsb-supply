@@ -44,3 +44,9 @@ A importação calcula toda a carga antes de aplicá-la. O backend repete o cál
 A base histórica anterior ao controle de contribuição conserva os saldos existentes. Revisões que alterem as quantidades dessa base exigem conferência e ajuste manual. O sistema sinaliza esse caso para evitar estimar quanto de cada movimento histórico permanece no saldo. O lançamento em lote e a edição individual registram saldos finais de contagem.
 
 A validação preventiva observa a idade do saldo escolhido na configuração de decisão. Acuracidade usa comparações de saldos da mesma data com físico de contagem independente. Entradas posteriores atualizam a origem do físico para movimento. Antes de restaurar um JSON, o servidor conserva o estado anterior na tabela privada restore_backups do banco.
+
+## Similares, substitutos e envio pelo CD
+
+A Lista Crítica, o Relatório NS, o Observatório e a ficha mostram os vínculos do cadastro com os saldos e as referências de cada código. Um substituto oficial com saldo sistêmico positivo gera **Possível bloqueio no CD**. Vínculos mapeados, inversos e de família aparecem com sua origem para validação. O alerta usa o sistêmico do substituto, mesmo quando o físico está em zero. As quantidades sugeridas continuam vinculadas ao código principal.
+
+O NS inclui os vínculos de materiais faltantes, parciais selecionados e códigos incluídos nas listas críticas. Use **Atualizar saldos** antes de enviar para consultar a posição mais recente e preservar a classificação do e-mail. O Excel da Lista Crítica e do Observatório inclui uma aba filtrável com cada relação. A checklist e a planilha preenchida da Manobra seguem os códigos comprados no espelho e nas notas vinculadas.

@@ -21,9 +21,10 @@
       revision: Number(response.headers.get("X-HSB-Revision")),
       updatedAt: response.headers.get("X-HSB-Updated-At"),
     };
-    [window.hsbReceiptRules, window.hsbExcel] = await Promise.all([
+    [window.hsbReceiptRules, window.hsbExcel, window.hsbSubstitutes] = await Promise.all([
       import(asset("receipt-rules.js")),
       import(asset("xlsx.js")),
+      import(asset("stock-substitutes.js")),
     ]);
     const script = document.createElement("script");
     script.src = asset("app.js");
